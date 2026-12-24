@@ -639,12 +639,21 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
         filename=f"ubwiza-{period}-report.pdf",
     )
     try:
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT) as smtp:
-            smtp.ehlo()
-            if SMTP_USE_TLS:
-                smtp.starttls()
-            smtp.login(SMTP_USERNAME, SMTP_PASSWORD)
-            smtp.send_message(message)
+        # Port 465 uses implicit TLS (SMTP_SSL). Every other port uses
+        # plain SMTP with optional STARTTLS on port 587.
+        # Render's free tier blocks port 587 outbound, so set SMTP_PORT=465
+        # in the Render dashboard to reach Gmail reliably from the hosted env.
+        if SMTP_PORT == 465:
+            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT) as smtp:
+                smtp.login(SMTP_USERNAME, SMTP_PASSWORD)
+                smtp.send_message(message)
+        else:
+            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT) as smtp:
+                smtp.ehlo()
+                if SMTP_USE_TLS:
+                    smtp.starttls()
+                smtp.login(SMTP_USERNAME, SMTP_PASSWORD)
+                smtp.send_message(message)
     except Exception as e:
         fail(f"Could not send report: {str(e)}", 502)
 
