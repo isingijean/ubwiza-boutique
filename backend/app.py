@@ -632,10 +632,12 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
         if RESEND_API_KEY:
             # Resend HTTPS API — works on Render free tier (port 443, never blocked).
             # Sign up at https://resend.com and add RESEND_API_KEY to Render env vars.
-            # From address must be a verified domain in your Resend account;
-            # for testing, onboarding@resend.dev works with any recipient.
+            # The From address must be a domain verified in your Resend account.
+            # Until you verify a domain, use the Resend sandbox address:
+            #   onboarding@resend.dev  (can only send to your own verified email)
             import base64 as _b64
             import json as _json
+            import urllib.error as _uerr
             import urllib.request as _req
             from_addr = SMTP_FROM if SMTP_FROM else "onboarding@resend.dev"
             payload = _json.dumps({
@@ -654,7 +656,7 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
                     "content": _b64.b64encode(pdf_bytes).decode(),
                 }],
             }).encode()
-            request = _req.Request(
+            api_req = _req.Request(
                 "https://api.resend.com/emails",
                 data=payload,
                 headers={
@@ -663,10 +665,27 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
                 },
                 method="POST",
             )
-            with _req.urlopen(request, timeout=30) as resp:
-                result = _json.loads(resp.read())
-                if not result.get("id"):
-                    fail("Resend API returned unexpected response", 502)
+            try:
+                with _req.urlopen(api_req, timeout=30) as resp:
+                    result = _json.loads(resp.read())
+                    if not result.get("id"):
+                        fail("Resend API returned an unexpected response", 502)
+            except _uerr.HTTPError as exc:
+                body = {}
+                try:
+                    body = _json.loads(exc.read())
+                except Exception:
+                    pass
+                resend_msg = body.get("message") or body.get("error") or str(exc)
+                if exc.code == 403:
+                    fail(
+                        f"Resend 403 — {resend_msg}. "
+                        "Check that your RESEND_API_KEY is correct and that the "
+                        "From address is a domain verified in your Resend account "
+                        "(or use onboarding@resend.dev for testing).",
+                        502,
+                    )
+                fail(f"Resend API error {exc.code}: {resend_msg}", 502)
         else:
             # SMTP fallback for local development (Render free tier blocks all SMTP ports).
             message = EmailMessage()
