@@ -181,17 +181,39 @@ def state(s=Depends(db, scope="function"), u=Depends(user)):
             "daysSinceLastSale": (now - last.get(p.id, p.created_at)).days} for p in prods.values()],
         "transactions": [{"id": t.receipt_code, "date": t.created_at, "items": items.get(t.id, []), "subtotal": t.subtotal,
             "discount": t.discount, "total": t.total_amount, "paymentMethod": t.payment_method} for t in txns],
-        "requests": [{**row(r), "count": r.request_count} for r in s.query(Request).order_by(Request.request_count.desc())]}
+        "requests": [{**row(r), "count": r.request_count} for r in s.query(Request).order_by(Request.request_count.desc())],
+        "marketList": [row(m) for m in s.query(Market).order_by(Market.id.desc())]}
     if u.role == "admin":
         result["movements"] = [{**row(m), "type": m.movement_type, "productName": prods[m.product_id].name,
             "productImage": prods[m.product_id].image_url} for m in s.query(Movement).order_by(Movement.id.desc())]
-        result["marketList"] = [row(m) for m in s.query(Market).order_by(Market.id.desc())]
     return result
 
 @app.post("/api/products")
-def add_product(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
+def add_product(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
     if not b.get("name", "").strip(): fail("Name required")
     create(s, u, b, num(b.get("stockQuantity")), "Initial product registration"); return {}
+@app.put("/api/products/{id}")
+def update_product(id: int, b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
+    p = get(s, Product, id)
+    name = (b.get("name") or p.name).strip()
+    if not name: fail("Name required")
+    sku = (b.get("sku") or "").strip() or p.sku
+    clash = s.query(Product).filter(Product.sku == sku, Product.id != p.id).first()
+    if clash: fail("SKU already exists")
+    p.name, p.sku = name, sku
+    for field, key in (("category", "category"), ("size", "size"), ("color", "color")):
+        setattr(p, field, (b.get(key) or "") or getattr(p, field))
+    if "costPrice" in b: p.cost_price = num(b.get("costPrice"))
+    if "sellingPrice" in b: p.selling_price = num(b.get("sellingPrice"))
+    if "lowStockThreshold" in b: p.low_stock_threshold = num(b.get("lowStockThreshold"), 1)
+    if b.get("imageUrl"): p.image_url = image(b.get("imageUrl"))
+    return {}
+@app.delete("/api/products/{id}")
+def delete_product(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
+    p = get(s, Product, id)
+    for model, label in ((Item, "sales"), (Movement, "stock history"), (Market, "market list entries")):
+        if s.query(model).filter_by(product_id=p.id).first(): fail(f"Product has {label} and cannot be deleted")
+    s.delete(p); return {}
 @app.post("/api/products/{id}/stock")
 def stock(id: int, b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     kind, qty = b.get("type"), num(b.get("qty"), 1)
@@ -227,8 +249,11 @@ def act_request(id: int, action: str, s=Depends(db, scope="function"), u=Depends
         s.add(Market(name=r.name, category=r.category, size=size.strip(), color=color.strip(), is_new_item=True,
             planned_qty=q, actual_qty=q, image_url=r.image_url, status="PENDING", note=f"Customer requests: {r.request_count}"))
     return {}
+@app.delete("/api/requests/{id}")
+def delete_request(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
+    s.delete(get(s, Request, id)); return {}
 @app.post("/api/market")
-def add_market(b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
+def add_market(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
     q = num(b.get("plannedQty", 5), 1)
     if b.get("productId"):
         p = get(s, Product, b["productId"])
@@ -253,6 +278,14 @@ def approve(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
             create(s, u, {**row(m), "costPrice": cost, "sellingPrice": m.selling_price or round(cost * 1.5), "lowStockThreshold": 2}, q, "New item from Market List")
         m.status, m.actual_qty, m.unit_cost, m.approved_at = "APPROVED", q, cost, datetime.now()
     return {}
+@app.delete("/api/transactions/{id}")
+def delete_transaction(id: str, s=Depends(db, scope="function"), u=Depends(admin)):
+    t = s.query(Transaction).filter_by(receipt_code=id).first() or fail("Not found", 404)
+    for i in s.query(Item).filter_by(transaction_id=t.id).all():
+        if s.get(Product, i.product_id):
+            move(s, u, s.get(Product, i.product_id), i.quantity, "RETURN", f"Receipt {t.receipt_code} deleted")
+        s.delete(i)
+    s.delete(t); return {}
 @app.delete("/api/market/{id}")
 def remove(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
     s.delete(get(s, Market, id)); return {}

@@ -49,8 +49,8 @@ so pushing code cannot change hosted data or credentials.
 
 | Account | Password | Can do |
 |---|---|---|
-| admin | Admin@123 | Everything: selling, inventory management (register/restock/adjust), Market List, requests, reports and emailed report PDFs, categories, and user accounts |
-| manager | Manager@123 | Seller activities: point of sale, read-only inventory (no cost prices), recording and counting customer requests, and their own sales history |
+| admin | Admin@123 | Everything: all seller features plus restocking and stock adjustments, approving Market List purchases, sending requests to the Market List, editing and deleting products, receipts, requests, market entries, and categories, reports with emailed PDFs, and user accounts |
+| manager | Manager@123 | Selling, registering items, planning Market List entries (admin approves them), fully managing customer requests (admin moves them to the Market List), and read-only stock levels without cost prices |
 
 Change both passwords under "Manage accounts" before real use.
 

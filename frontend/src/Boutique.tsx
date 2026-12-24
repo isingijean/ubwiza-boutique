@@ -115,6 +115,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
   const [categories, setCategories] = useState([]);
   const cats = categories.length ? categories.map((c) => c.name) : CATEGORIES;
   const [newCategory, setNewCategory] = useState('');
+  const [editModal, setEditModal] = useState(null); // { id, name, sku, category, size, color, costPrice, sellingPrice, lowStockThreshold }
   const load = async () => {
     const d = await api('/state').catch((error) => {
       showToast(error.message, 'error');
@@ -146,6 +147,28 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     if (await run('/categories', { name: newCategory }, 'Category added')) setNewCategory('');
   };
   const handleDeleteCategory = (id) => run(`/categories/${id}`, undefined, 'Category removed', 'DELETE');
+  const openEditProduct = (p) => setEditModal({
+    id: p.id, name: p.name, sku: p.sku, category: p.category || cats[0] || '', size: p.size || '',
+    color: p.color || '', costPrice: p.costPrice ?? '', sellingPrice: p.sellingPrice ?? '',
+    lowStockThreshold: p.lowStockThreshold ?? 2, imageUrl: ''
+  });
+  const handleEditProductField = (field, value) => setEditModal((prev) => ({ ...prev, [field]: value }));
+  const handleSaveEditedProduct = async (e) => {
+    e.preventDefault();
+    const body = { ...editModal };
+    if (!body.imageUrl) delete body.imageUrl;
+    delete body.id;
+    if (await run(`/products/${editModal.id}`, body, 'Product updated', 'PUT')) setEditModal(null);
+  };
+  const handleDeleteProduct = (p) => {
+    if (!window.confirm(`Delete "${p.name}" permanently?`)) return;
+    run(`/products/${p.id}`, undefined, 'Product deleted', 'DELETE');
+  };
+  const handleDeleteRequest = (id) => run(`/requests/${id}`, undefined, 'Request removed', 'DELETE');
+  const handleDeleteTransaction = (id) => {
+    if (!window.confirm(`Delete receipt ${id}? Stock will be returned to inventory.`)) return;
+    run(`/transactions/${id}`, undefined, 'Receipt deleted', 'DELETE');
+  };
   useEffect(() => { load().catch((e) => showToast(e.message, 'error')); }, []);
   const busy = useRef(false);
   const run = async (path, body, message, method = 'POST') => {
@@ -541,9 +564,9 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'pos', label: 'POS / Sale', icon: ShoppingCart },
     { id: 'inventory', label: 'Inventory', icon: Package },
-    { id: 'new-product', label: 'New Item', icon: PlusCircle, adminOnly: true },
+    { id: 'new-product', label: 'New Item', icon: PlusCircle },
     { id: 'restock', label: 'Restock', icon: ArrowUpRight, adminOnly: true },
-    { id: 'market', label: 'Market List', icon: ClipboardList, adminOnly: true },
+    { id: 'market', label: 'Market List', icon: ClipboardList },
     { id: 'requests', label: 'Requests', icon: MessageSquarePlus },
     { id: 'categories', label: 'Categories', icon: Tags, adminOnly: true },
     { id: 'history', label: 'Reports', icon: BarChart3, adminOnly: true }
@@ -669,14 +692,12 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                 >
                   <ShoppingCart size={16} /> New Sale
                 </button>
-                {isAdmin && (
-                  <button
-                    onClick={() => setActiveTab('new-product')}
-                    className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-sm font-medium flex items-center gap-2"
-                  >
-                    <PlusCircle size={16} /> Add Product
-                  </button>
-                )}
+                <button
+                  onClick={() => setActiveTab('new-product')}
+                  className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-sm font-medium flex items-center gap-2"
+                >
+                  <PlusCircle size={16} /> Add Product
+                </button>
                 {isAdmin && (
                   <button
                     onClick={() => setActiveTab('restock')}
@@ -761,14 +782,20 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                                 : `${p.stockQuantity} left${daysLeft ? ` (~${daysLeft} days left)` : ''}`}
                             </p>
                           </div>
+                          <button
+                            onClick={() => {
+                              handleAddToMarketListFromProduct(p, Math.max(5, p.lowStockThreshold * 2), 'From Dashboard alert');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
+                          >
+                            + Market List
+                          </button>
                           {isAdmin && (
                             <button
-                              onClick={() => {
-                                handleAddToMarketListFromProduct(p, Math.max(5, p.lowStockThreshold * 2), 'From Dashboard alert');
-                              }}
-                              className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
+                              onClick={() => handleDeleteProduct(p)}
+                              className="px-3 py-1.5 rounded-lg bg-red-50 text-red-700 text-xs font-semibold hover:bg-red-100"
                             >
-                              + Market List
+                              Delete
                             </button>
                           )}
                         </div>
@@ -830,6 +857,14 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                   className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center gap-2 self-start"
                 >
                   <PlusCircle size={16} /> Register New Product
+                </button>
+              )}
+              {!isAdmin && (
+                <button
+                  onClick={() => setActiveTab('new-product')}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center gap-2 self-start"
+                >
+                  <PlusCircle size={16} /> Register Item
                 </button>
               )}
             </div>
@@ -903,33 +938,46 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                         <td className="py-3 px-4 font-bold text-slate-800">{p.stockQuantity}</td>
                         <td className="py-3 px-4">{getStatusBadge(p)}</td>
                         <td className="py-3 px-4 text-right">
-                          {isAdmin ? (
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                onClick={() => handleAddToMarketListFromProduct(p, 5, 'Added from Inventory')}
-                                className="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
-                              >
-                                + Market
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setSelectedRestockProd(p);
-                                  setActiveTab('restock');
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100"
-                              >
-                                + Stock
-                              </button>
-                              <button
-                                onClick={() => setAdjustModal({ product: p, type: 'RETURN', qty: 1, note: '' })}
-                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200"
-                              >
-                                Adjust
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-xs text-slate-400">View only</span>
-                          )}
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => handleAddToMarketListFromProduct(p, 5, 'Added from Inventory')}
+                              className="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
+                            >
+                              + Market
+                            </button>
+                            {isAdmin && (
+                              <>
+                                <button
+                                  onClick={() => {
+                                    setSelectedRestockProd(p);
+                                    setActiveTab('restock');
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100"
+                                >
+                                  + Stock
+                                </button>
+                                <button
+                                  onClick={() => setAdjustModal({ product: p, type: 'RETURN', qty: 1, note: '' })}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200"
+                                >
+                                  Adjust
+                                </button>
+                                <button
+                                  onClick={() => openEditProduct(p)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-700 text-xs font-semibold hover:bg-amber-100"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteProduct(p)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                                  title="Delete product"
+                                >
+                                  <Trash size={14} />
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -941,7 +989,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         )}
 
         {/* ==================== 3. REGISTER NEW PRODUCT ==================== */}
-        {activeTab === 'new-product' && isAdmin && (
+        {activeTab === 'new-product' && (
           <div className="max-w-3xl mx-auto space-y-6">
             <div>
               <h2 className="text-2xl font-bold tracking-tight">Register New Product</h2>
@@ -1433,7 +1481,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         )}
 
         {/* ==================== 6. MARKET / RESTOCK SHOPPING LIST ==================== */}
-        {activeTab === 'market' && isAdmin && (
+        {activeTab === 'market' && (
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
@@ -1442,7 +1490,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                   Plan what to buy at the market. Approve items during or after buying to automatically restore inventory.
                 </p>
               </div>
-              {pendingMarketCount > 0 && (
+              {isAdmin && pendingMarketCount > 0 && (
                 <button
                   onClick={handleApproveAllPendingMarket}
                   className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm self-start"
@@ -1596,40 +1644,44 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                     </div>
 
                     {item.status === 'PENDING' ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-500">Actual Qty</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={item.actualQty}
-                            onChange={(e) => handleUpdateMarketItemField(item.id, 'actualQty', e.target.value)}
-                            className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold text-center"
-                          />
+                      isAdmin ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-500">Actual Qty</label>
+                            <input
+                              type="number"
+                              min="1"
+                              value={item.actualQty}
+                              onChange={(e) => handleUpdateMarketItemField(item.id, 'actualQty', e.target.value)}
+                              className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold text-center"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-500">Unit Cost</label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={item.unitCost}
+                              onChange={(e) => handleUpdateMarketItemField(item.id, 'unitCost', e.target.value)}
+                              className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 text-sm text-right"
+                            />
+                          </div>
+                          <button
+                            onClick={() => handleApproveMarketItem(item)}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 mt-3"
+                          >
+                            <CheckCircle2 size={14} /> Approve
+                          </button>
+                          <button
+                            onClick={() => handleRemoveMarketItem(item.id)}
+                            className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 mt-3"
+                          >
+                            <Trash2 size={16} />
+                          </button>
                         </div>
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-500">Unit Cost</label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={item.unitCost}
-                            onChange={(e) => handleUpdateMarketItemField(item.id, 'unitCost', e.target.value)}
-                            className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 text-sm text-right"
-                          />
-                        </div>
-                        <button
-                          onClick={() => handleApproveMarketItem(item)}
-                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 mt-3"
-                        >
-                          <CheckCircle2 size={14} /> Approve
-                        </button>
-                        <button
-                          onClick={() => handleRemoveMarketItem(item.id)}
-                          className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 mt-3"
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
+                      ) : (
+                        <span className="text-xs font-semibold text-amber-700">Awaiting admin approval</span>
+                      )
                     ) : (
                       <div className="text-right text-xs text-emerald-700 font-semibold">
                         +{item.actualQty} units restored
@@ -1748,6 +1800,15 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                             className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold flex items-center gap-1"
                           >
                             <Send size={11} /> {req.sentToMarket ? 'In Market List' : 'To Market List'}
+                          </button>
+                        )}
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleDeleteRequest(req.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                            title="Delete request"
+                          >
+                            <Trash size={13} />
                           </button>
                         )}
                       </div>
@@ -1953,7 +2014,18 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                           ))}
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-slate-200 text-sm">
-                          <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-xs font-medium">{t.paymentMethod}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-xs font-medium">{t.paymentMethod}</span>
+                            {isAdmin && (
+                              <button
+                                onClick={() => handleDeleteTransaction(t.id)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                                title="Delete receipt"
+                              >
+                                <Trash size={13} />
+                              </button>
+                            )}
+                          </div>
                           <span className="font-bold text-slate-900">{formatRWF(t.total)}</span>
                         </div>
                       </div>
@@ -1991,7 +2063,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           { id: 'inventory', label: 'Stock', icon: Package },
           { id: 'market', label: 'Market', icon: ClipboardList },
           { id: 'more', label: 'More', icon: Layers }
-        ].filter((item) => isAdmin || item.id !== 'market').map((item) => {
+        ].map((item) => {
           const Icon = item.icon;
           const active = item.id === 'more' ? mobileMenuOpen : activeTab === item.id;
           return (
@@ -2097,6 +2169,119 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
               </p>
               <p className="font-bold text-indigo-700 mt-2">{formatRWF(zoomImage.sellingPrice)}</p>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: EDIT PRODUCT (ADMIN) ==================== */}
+      {editModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-lg">Edit Product</h3>
+              <button onClick={() => setEditModal(null)} className="text-slate-400 hover:text-slate-600">
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditedProduct} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editModal.name}
+                  onChange={(e) => handleEditProductField('name', e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">SKU</label>
+                  <input
+                    type="text"
+                    value={editModal.sku}
+                    onChange={(e) => handleEditProductField('sku', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Category</label>
+                  <select
+                    value={editModal.category}
+                    onChange={(e) => handleEditProductField('category', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    {cats.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Size</label>
+                  <input
+                    type="text"
+                    value={editModal.size}
+                    onChange={(e) => handleEditProductField('size', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Color</label>
+                  <input
+                    type="text"
+                    value={editModal.color}
+                    onChange={(e) => handleEditProductField('color', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Cost Price (RWF)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editModal.costPrice}
+                    onChange={(e) => handleEditProductField('costPrice', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Selling Price (RWF)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editModal.sellingPrice}
+                    onChange={(e) => handleEditProductField('sellingPrice', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Low-Stock Alert Level</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={editModal.lowStockThreshold}
+                  onChange={(e) => handleEditProductField('lowStockThreshold', e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditModal(null)}
+                  className="px-5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm">
+                  Save Changes
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
