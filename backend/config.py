@@ -86,3 +86,4 @@ MANAGER_USERNAME = os.getenv("MANAGER_USERNAME", "manager")
 MANAGER_PASSWORD = os.getenv("MANAGER_PASSWORD", "Manager@123")
 # Hot reload while developing locally. Never set RELOAD on Render.
 RELOAD = _as_bool(os.getenv("RELOAD", ""))
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
