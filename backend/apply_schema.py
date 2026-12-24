@@ -40,6 +40,18 @@ if __name__ == "__main__":
     Base.metadata.create_all(engine)
     seed_defaults()
     inspector = inspect(engine)
+    market_columns = {c["name"]: c for c in inspector.get_columns("market_list")}
+    with engine.begin() as c:
+        from sqlalchemy import text
+        if "planned_cost" not in market_columns:
+            c.execute(text("ALTER TABLE market_list ADD COLUMN planned_cost INTEGER NOT NULL DEFAULT 0"))
+            print("Added market_list.planned_cost")
+        if market_columns.get("status", {}).get("type") and "VARCHAR(10)" in str(market_columns["status"]["type"]).upper():
+            c.execute(text("ALTER TABLE market_list MODIFY `status` VARCHAR(12)"))
+            print("Widened market_list.status to VARCHAR(12)")
+        # Older rows used PENDING as the pre-approval state.
+        c.execute(text("UPDATE market_list SET status = 'PROPOSED' WHERE status = 'PENDING'"))
+    inspector = inspect(engine)
     tables = inspector.get_table_names()
     with engine.connect() as c:
         from sqlalchemy import text

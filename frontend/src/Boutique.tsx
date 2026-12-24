@@ -141,6 +141,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     setRequests(requestsData.map((r) => ({ ...r, imageUrl: assetUrl(r.imageUrl) })));
     setMarketList(marketListData.map((m) => ({ ...m, imageUrl: assetUrl(m.imageUrl) })));
     setCategories(categoriesData);
+    if (d.marketSummary) setMarketSummary(d.marketSummary);
   };
   const handleAddCategory = async (e) => {
     e.preventDefault();
@@ -246,7 +247,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
   const reqFileInputRef = useRef(null);
 
   // Market / Restock List State
-  const [marketFilter, setMarketFilter] = useState('PENDING'); // 'PENDING' | 'APPROVED' | 'ALL'
+  const [marketFilter, setMarketFilter] = useState('ALL');
   const [marketMode, setMarketMode] = useState('existing'); // 'existing' | 'new'
   const [newMarketItem, setNewMarketItem] = useState({
     productId: '',
@@ -255,6 +256,20 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     size: 'M',
     color: '',
     plannedQty: 5,
+    unitCost: '',
+    sellingPrice: '',
+    note: ''
+  });
+  const [marketSummary, setMarketSummary] = useState({ proposedCount: 0, proposedCost: 0, approvedBudget: 0, actualSpend: 0, missedCount: 0 });
+  // Off-list purchase recorded by the manager after returning from the market.
+  const [offMarketMode, setOffMarketMode] = useState('existing');
+  const [offMarketItem, setOffMarketItem] = useState({
+    productId: '',
+    name: '',
+    category: 'Dresses',
+    size: 'M',
+    color: '',
+    qty: 1,
     unitCost: '',
     sellingPrice: '',
     note: ''
@@ -521,9 +536,25 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
   };
   const handleUpdateMarketItemField = (id, field, value) =>
     setMarketList((prev) => prev.map((m) => (m.id === id ? { ...m, [field]: value } : m)));
-  const handleApproveMarketItem = (item) => run('/market/approve', { items: [item] }, 'Approved and added to stock');
-  const handleApproveAllPendingMarket = () =>
-    run('/market/approve', { items: marketList.filter((m) => m.status === 'PENDING') }, 'All pending items approved');
+  const handleApproveMarketItem = (item) => run('/market/approve', { items: [{ id: item.id }] }, 'Added to the official list');
+  const handleApproveAllProposedMarket = () =>
+    run('/market/approve', { items: marketList.filter((m) => m.status === 'PROPOSED').map((m) => ({ id: m.id })) }, 'All proposed items approved');
+  const handleRecordMarketBought = (item) =>
+    run('/market/outcome', { id: item.id, outcome: 'bought', actualQty: item.actualQty, unitCost: item.unitCost }, 'Purchase recorded');
+  const handleRecordMarketMissed = (item) =>
+    run('/market/outcome', { id: item.id, outcome: 'missed', actualQty: 0 }, 'Marked as missed at the market');
+  const handleAddOffMarketPurchase = async (e) => {
+    e.preventDefault();
+    const body = {
+      ...offMarketItem,
+      productId: offMarketMode === 'existing' ? offMarketItem.productId : null
+    };
+    if (offMarketMode === 'existing' && !body.productId) return showToast('Please select a product.', 'error');
+    if (await run('/market/offlist', body, 'Off-list purchase recorded'))
+      setOffMarketItem({ productId: '', name: '', category: 'Dresses', size: 'M', color: '', qty: 1, unitCost: '', sellingPrice: '', note: '' });
+  };
+  const handleFinalizeMarketPurchases = (items) =>
+    run('/market/finalize', items ? { items: items.map((m) => ({ id: m.id })) } : {}, 'Purchases applied to stock');
   const handleRemoveMarketItem = (id) => run(`/market/${id}`, undefined, 'Removed', 'DELETE');
   const handleSendReport = async () => {
     if (reportSending) return;
@@ -573,7 +604,8 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
   ];
   const visibleNavItems = navItems.filter((item) => isAdmin || !item.adminOnly);
 
-  const pendingMarketCount = marketList.filter((m) => m.status === 'PENDING').length;
+  const pendingMarketCount = marketList.filter((m) => m.status === 'PROPOSED').length;
+  const purchasedMarketCount = marketList.filter((m) => m.status === 'PURCHASED').length;
 
   const getStatusBadge = (p) => {
     if (p.stockQuantity <= 0) {
@@ -1487,54 +1519,78 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
               <div>
                 <h2 className="text-2xl font-bold tracking-tight">Market / Restock List</h2>
                 <p className="text-sm text-slate-500">
-                  Plan what to buy at the market. Approve items during or after buying to automatically restore inventory.
+                  Propose items to buy at the market. An admin approval puts them on the official list; after the trip, record what was
+                  bought or missed, and any purchase that was never on the list.
                 </p>
               </div>
-              {isAdmin && pendingMarketCount > 0 && (
-                <button
-                  onClick={handleApproveAllPendingMarket}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm self-start"
-                >
-                  <CheckCheck size={18} /> Approve All Pending ({pendingMarketCount})
-                </button>
-              )}
+              <div className="flex flex-col sm:flex-row gap-2 self-start">
+                {isAdmin && pendingMarketCount > 0 && (
+                  <button
+                    onClick={handleApproveAllProposedMarket}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm"
+                  >
+                    <CheckCheck size={18} /> Approve All Proposed ({pendingMarketCount})
+                  </button>
+                )}
+                {isAdmin && purchasedMarketCount > 0 && (
+                  <button
+                    onClick={() => handleFinalizeMarketPurchases(marketList.filter((m) => m.status === 'PURCHASED'))}
+                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm"
+                  >
+                    <Box size={18} /> Finalize All Bought ({purchasedMarketCount})
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Budget Summary & Filter */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {/* Budget comparison */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
-                <span className="text-xs font-medium text-slate-500 uppercase">Pending Items</span>
-                <div className="text-2xl font-bold text-amber-600 mt-1">{pendingMarketCount}</div>
+                <span className="text-xs font-medium text-slate-500 uppercase">Awaiting Approval</span>
+                <div className="text-2xl font-bold text-amber-600 mt-1">{marketSummary.proposedCount}</div>
+                <p className="text-xs text-slate-500 mt-1">Proposed cost: {formatRWF(marketSummary.proposedCost)}</p>
               </div>
               <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
-                <span className="text-xs font-medium text-slate-500 uppercase">Estimated Market Budget</span>
-                <div className="text-2xl font-bold text-slate-900 mt-1">
-                  {formatRWF(
-                    marketList
-                      .filter((m) => m.status === 'PENDING')
-                      .reduce((sum, m) => sum + Number(m.actualQty || m.plannedQty || 0) * Number(m.unitCost || 0), 0)
-                  )}
-                </div>
+                <span className="text-xs font-medium text-slate-500 uppercase">Approved Budget</span>
+                <div className="text-2xl font-bold text-slate-900 mt-1">{formatRWF(marketSummary.approvedBudget)}</div>
+                <p className="text-xs text-slate-500 mt-1">Admin-approved plan</p>
               </div>
-              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between gap-2">
-                {['PENDING', 'APPROVED', 'ALL'].map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => setMarketFilter(f)}
-                    className={`flex-1 py-2 rounded-xl text-xs font-semibold transition-all ${
-                      marketFilter === f ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {f === 'ALL' ? 'All' : f.charAt(0) + f.slice(1).toLowerCase()}
-                  </button>
-                ))}
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-medium text-slate-500 uppercase">Actual Spend</span>
+                <div className="text-2xl font-bold text-slate-900 mt-1">{formatRWF(marketSummary.actualSpend)}</div>
+                <p className={`text-xs font-semibold mt-1 ${marketSummary.actualSpend > marketSummary.approvedBudget ? 'text-red-600' : 'text-emerald-600'}`}>
+                  {marketSummary.actualSpend > marketSummary.approvedBudget ? 'Over' : 'Within'} budget by {formatRWF(Math.abs(marketSummary.actualSpend - marketSummary.approvedBudget))}
+                </p>
               </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-medium text-slate-500 uppercase">Missed / Restocked</span>
+                <div className="text-2xl font-bold text-slate-900 mt-1">{marketSummary.missedCount}</div>
+                <p className="text-xs text-slate-500 mt-1">{marketList.filter((m) => m.status === 'RESTOCKED').length} applied to stock</p>
+              </div>
+            </div>
+
+            {/* Status filter */}
+            <div className="bg-white p-3 rounded-2xl border border-slate-200/80 shadow-sm flex flex-wrap items-center gap-2">
+              {[['ALL', 'All'], ['PROPOSED', 'Proposed'], ['APPROVED', 'On List'], ['PURCHASED', 'Bought'], ['MISSED', 'Missed'], ['RESTOCKED', 'Restocked']].map(([f, label]) => (
+                <button
+                  key={f}
+                  onClick={() => setMarketFilter(f)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                    marketFilter === f ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
 
             {/* Quick Add to Market List */}
             <form onSubmit={handleManualAddMarketItem} className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-sm">Add Item to Buy</h3>
+                <div>
+                  <h3 className="font-semibold text-sm">Propose Item to Buy</h3>
+                  <p className="text-xs text-slate-500">Proposals wait for admin approval before they are officially on the list.</p>
+                </div>
                 <div className="flex gap-1 bg-slate-100 p-1 rounded-xl">
                   <button
                     type="button"
@@ -1600,7 +1656,98 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                   type="submit"
                   className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
                 >
-                  + Add to List
+                  + Propose to List
+                </button>
+              </div>
+            </form>
+
+            {/* Off-list purchase recorded after the market trip */}
+            <form onSubmit={handleAddOffMarketPurchase} className="bg-white p-5 rounded-2xl border border-amber-200 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-semibold text-sm">Bought at Market but Not on the List</h3>
+                  <p className="text-xs text-slate-500">Record items you bought that were never proposed or approved.</p>
+                </div>
+                <div className="flex gap-1 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setOffMarketMode('existing')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${offMarketMode === 'existing' ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600'}`}
+                  >
+                    Existing Product
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOffMarketMode('new')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${offMarketMode === 'new' ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600'}`}
+                  >
+                    New Item
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                {offMarketMode === 'existing' ? (
+                  <select
+                    value={offMarketItem.productId}
+                    onChange={(e) => setOffMarketItem({ ...offMarketItem, productId: e.target.value })}
+                    className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="">Select existing product...</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.size} / {p.color})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      placeholder="Item name *"
+                      value={offMarketItem.name}
+                      onChange={(e) => setOffMarketItem({ ...offMarketItem, name: e.target.value })}
+                      className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                    />
+                    <select
+                      value={offMarketItem.category}
+                      onChange={(e) => setOffMarketItem({ ...offMarketItem, category: e.target.value })}
+                      className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                    >
+                      {cats.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </>
+                )}
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="Qty bought"
+                  value={offMarketItem.qty}
+                  onChange={(e) => setOffMarketItem({ ...offMarketItem, qty: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Unit cost paid"
+                  value={offMarketItem.unitCost}
+                  onChange={(e) => setOffMarketItem({ ...offMarketItem, unitCost: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Selling price (new items)"
+                  value={offMarketItem.sellingPrice}
+                  onChange={(e) => setOffMarketItem({ ...offMarketItem, sellingPrice: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold"
+                >
+                  Record Purchase
                 </button>
               </div>
             </form>
@@ -1613,7 +1760,13 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                   <div
                     key={item.id}
                     className={`bg-white p-4 rounded-2xl border shadow-sm flex flex-col sm:flex-row sm:items-center gap-4 ${
-                      item.status === 'APPROVED' ? 'border-emerald-200 bg-emerald-50/30' : 'border-slate-200/80'
+                      item.status === 'APPROVED'
+                        ? 'border-emerald-200 bg-emerald-50/30'
+                        : item.status === 'PURCHASED'
+                        ? 'border-indigo-200 bg-indigo-50/30'
+                        : item.status === 'MISSED'
+                        ? 'border-red-200 bg-red-50/30'
+                        : 'border-slate-200/80'
                     }`}
                   >
                     <img
@@ -1632,59 +1785,142 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                         >
                           {item.isNewItem ? 'New Item' : 'Existing'}
                         </span>
-                        {item.status === 'APPROVED' && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
-                            Approved / Restocked
+                        {({
+                          PROPOSED: 'bg-amber-100 text-amber-700',
+                          APPROVED: 'bg-emerald-100 text-emerald-700',
+                          PURCHASED: 'bg-indigo-100 text-indigo-700',
+                          MISSED: 'bg-red-100 text-red-700',
+                          RESTOCKED: 'bg-slate-100 text-slate-700'
+                        })[item.status] && (
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            ({
+                              PROPOSED: 'bg-amber-100 text-amber-700',
+                              APPROVED: 'bg-emerald-100 text-emerald-700',
+                              PURCHASED: 'bg-indigo-100 text-indigo-700',
+                              MISSED: 'bg-red-100 text-red-700',
+                              RESTOCKED: 'bg-slate-100 text-slate-700'
+                            })[item.status]}`}>
+                            {{
+                              PROPOSED: 'Proposed — awaiting approval',
+                              APPROVED: 'On the official list',
+                              PURCHASED: 'Bought — awaiting restock',
+                              MISSED: 'Missed at market',
+                              RESTOCKED: 'Restocked'
+                            }[item.status]}
                           </span>
                         )}
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {item.category} • {item.size} / {item.color} • {item.note}
                       </p>
+                      <p className="text-xs text-slate-600 mt-1">
+                        Plan: {item.plannedQty} × {formatRWF(item.plannedCost || item.unitCost || 0)} = {formatRWF(item.plannedQty * (item.plannedCost || item.unitCost || 0))}
+                        {(item.status === 'PURCHASED' || item.status === 'RESTOCKED') && item.unitCost != null && (
+                          <> • Actual: {item.actualQty} × {formatRWF(item.unitCost)} = {formatRWF(item.actualQty * item.unitCost)}</>
+                        )}
+                      </p>
                     </div>
 
-                    {item.status === 'PENDING' ? (
+                    {item.status === 'PROPOSED' && (
                       isAdmin ? (
                         <div className="flex flex-wrap items-center gap-2">
-                          <div>
-                            <label className="block text-[10px] font-semibold text-slate-500">Actual Qty</label>
-                            <input
-                              type="number"
-                              min="1"
-                              value={item.actualQty}
-                              onChange={(e) => handleUpdateMarketItemField(item.id, 'actualQty', e.target.value)}
-                              className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold text-center"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-semibold text-slate-500">Unit Cost</label>
-                            <input
-                              type="number"
-                              min="0"
-                              value={item.unitCost}
-                              onChange={(e) => handleUpdateMarketItemField(item.id, 'unitCost', e.target.value)}
-                              className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 text-sm text-right"
-                            />
-                          </div>
                           <button
                             onClick={() => handleApproveMarketItem(item)}
-                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 mt-3"
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"
                           >
-                            <CheckCircle2 size={14} /> Approve
+                            <CheckCircle2 size={14} /> Approve to List
                           </button>
                           <button
                             onClick={() => handleRemoveMarketItem(item.id)}
-                            className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 mt-3"
+                            className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50"
                           >
                             <Trash2 size={16} />
                           </button>
                         </div>
                       ) : (
-                        <span className="text-xs font-semibold text-amber-700">Awaiting admin approval</span>
+                        <span className="text-xs font-semibold text-amber-700">Waiting for admin approval</span>
                       )
-                    ) : (
+                    )}
+                    {item.status === 'APPROVED' && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500">Qty Bought</label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={item.actualQty}
+                            onChange={(e) => handleUpdateMarketItemField(item.id, 'actualQty', e.target.value)}
+                            className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold text-center"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500">Unit Cost Paid</label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={item.unitCost}
+                            onChange={(e) => handleUpdateMarketItemField(item.id, 'unitCost', e.target.value)}
+                            className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 text-sm text-right"
+                          />
+                        </div>
+                        <button
+                          onClick={() => handleRecordMarketBought(item)}
+                          className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5"
+                        >
+                          <CheckCircle2 size={14} /> Bought
+                        </button>
+                        <button
+                          onClick={() => handleRecordMarketMissed(item)}
+                          className="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold"
+                        >
+                          Missed
+                        </button>
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleRemoveMarketItem(item.id)}
+                            className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {item.status === 'PURCHASED' && (
+                      isAdmin ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            onClick={() => handleFinalizeMarketPurchases([item])}
+                            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <Box size={14} /> Apply to Stock
+                          </button>
+                          <button
+                            onClick={() => handleRemoveMarketItem(item.id)}
+                            className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs font-semibold text-indigo-700">Awaiting admin restock</span>
+                      )
+                    )}
+                    {item.status === 'MISSED' && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-red-600">Not available at the market</span>
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleRemoveMarketItem(item.id)}
+                            className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {item.status === 'RESTOCKED' && (
                       <div className="text-right text-xs text-emerald-700 font-semibold">
-                        +{item.actualQty} units restored
+                        +{item.actualQty} units restocked ({formatRWF(item.actualQty * (item.unitCost || 0))})
                       </div>
                     )}
                   </div>

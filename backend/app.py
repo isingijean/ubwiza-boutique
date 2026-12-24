@@ -183,6 +183,14 @@ def state(s=Depends(db, scope="function"), u=Depends(user)):
             "discount": t.discount, "total": t.total_amount, "paymentMethod": t.payment_method} for t in txns],
         "requests": [{**row(r), "count": r.request_count} for r in s.query(Request).order_by(Request.request_count.desc())],
         "marketList": [row(m) for m in s.query(Market).order_by(Market.id.desc())]}
+    rows = result["marketList"]
+    result["marketSummary"] = {
+        "proposedCount": sum(1 for m in rows if m["status"] == "PROPOSED"),
+        "proposedCost": sum(m["plannedQty"] * (m.get("plannedCost") or 0) for m in rows if m["status"] == "PROPOSED"),
+        "approvedBudget": sum(m["plannedQty"] * (m.get("plannedCost") or 0) for m in rows if m["status"] in ("APPROVED", "PURCHASED", "MISSED", "RESTOCKED")),
+        "actualSpend": sum(m["actualQty"] * (m.get("unitCost") or 0) for m in rows if m["status"] in ("PURCHASED", "RESTOCKED")),
+        "missedCount": sum(1 for m in rows if m["status"] == "MISSED"),
+    }
     if u.role == "admin":
         result["movements"] = [{**row(m), "type": m.movement_type, "productName": prods[m.product_id].name,
             "productImage": prods[m.product_id].image_url} for m in s.query(Movement).order_by(Movement.id.desc())]
@@ -247,36 +255,85 @@ def act_request(id: int, action: str, s=Depends(db, scope="function"), u=Depends
         size, _, color = (r.variant or "").partition("•")
         q = max(2, r.request_count)
         s.add(Market(name=r.name, category=r.category, size=size.strip(), color=color.strip(), is_new_item=True,
-            planned_qty=q, actual_qty=q, image_url=r.image_url, status="PENDING", note=f"Customer requests: {r.request_count}"))
+            planned_qty=q, planned_cost=0, actual_qty=q, image_url=r.image_url, status="PROPOSED", note=f"Customer requests: {r.request_count}"))
     return {}
 @app.delete("/api/requests/{id}")
 def delete_request(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
     s.delete(get(s, Request, id)); return {}
 @app.post("/api/market")
-def add_market(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
+def add_market(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    # Managers and admins propose items; an admin approval makes them official.
     q = num(b.get("plannedQty", 5), 1)
     if b.get("productId"):
         p = get(s, Product, b["productId"])
-        if s.query(Market).filter_by(product_id=p.id, status="PENDING").first(): fail("Already on the pending Market List")
+        if s.query(Market).filter_by(product_id=p.id, status="PROPOSED").first(): fail("Already proposed for the Market List")
         d = {k: getattr(p, k) for k in ("name","category","size","color","selling_price","image_url")}
-        d.update(product_id=p.id, unit_cost=p.cost_price)
+        d.update(product_id=p.id, planned_cost=p.cost_price, unit_cost=p.cost_price)
+    else:
+        if not b.get("name", "").strip(): fail("Item name required")
+        est = num(b.get("unitCost"))
+        d = {k: b.get(k) or "" for k in ("name","category","size","color")}
+        d.update(is_new_item=True, planned_cost=est, unit_cost=est, selling_price=num(b.get("sellingPrice")))
+    s.add(Market(**d, planned_qty=q, actual_qty=q, status="PROPOSED", note=b.get("note") or "")); return {}
+@app.post("/api/market/approve")
+def approve(b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
+    # Approval puts proposed items on the official list; stock is only changed
+    # later, when an admin finalizes the recorded purchases.
+    for x in b.get("items", []):
+        m = get(s, Market, x.get("id") if isinstance(x, dict) else x)
+        if m.status != "PROPOSED": continue
+        if isinstance(x, dict) and x.get("unitCost") is not None:
+            m.planned_cost = num(x.get("unitCost"))
+        if isinstance(x, dict) and x.get("plannedQty") is not None:
+            m.planned_qty = num(x.get("plannedQty"), 1)
+        m.status, m.approved_at = "APPROVED", datetime.now()
+    return {}
+@app.post("/api/market/outcome")
+def market_outcome(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
+    # The manager records what really happened at the market for an approved item.
+    m = get(s, Market, b.get("id"))
+    if m.status != "APPROVED": fail("Only approved list items can be recorded")
+    outcome = b.get("outcome")
+    if "actualQty" in b: m.actual_qty = num(b.get("actualQty"), 1)
+    if "unitCost" in b: m.unit_cost = num(b.get("unitCost"))
+    if outcome == "bought":
+        m.status = "PURCHASED"
+    elif outcome == "missed":
+        m.status = "MISSED"
+    else:
+        fail("Outcome must be 'bought' or 'missed'")
+    if b.get("note"): m.note = (b.get("note") or "")[:255]
+    return {}
+@app.post("/api/market/offlist")
+def market_offlist(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
+    # Items bought at the market that were never on the approved list.
+    if b.get("productId"):
+        p = get(s, Product, b["productId"])
+        d = {k: getattr(p, k) for k in ("name","category","size","color","image_url")}
+        d.update(product_id=p.id, selling_price=p.selling_price)
     else:
         if not b.get("name", "").strip(): fail("Item name required")
         d = {k: b.get(k) or "" for k in ("name","category","size","color")}
-        d.update(is_new_item=True, unit_cost=num(b.get("unitCost")), selling_price=num(b.get("sellingPrice")))
-    s.add(Market(**d, planned_qty=q, actual_qty=q, status="PENDING", note=b.get("note") or "")); return {}
-@app.post("/api/market/approve")
-def approve(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
-    for x in b["items"]:
-        m = get(s, Market, x["id"])
-        if m.status != "PENDING": continue
-        q, cost = num(x.get("actualQty"), 1), num(x.get("unitCost"))
+        d.update(is_new_item=True, selling_price=num(b.get("sellingPrice")))
+    q, cost = num(b.get("qty"), 1), num(b.get("unitCost"))
+    s.add(Market(**d, planned_qty=0, planned_cost=0, actual_qty=q, unit_cost=cost, status="PURCHASED",
+        note=(b.get("note") or "Bought at market (not on the list)")[:255])); return {}
+@app.post("/api/market/finalize")
+def finalize(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
+    # Applies recorded purchases to inventory; admin-controlled stock change.
+    targets = b.get("items")
+    rows = [get(s, Market, x.get("id") if isinstance(x, dict) else x) for x in targets] if targets \
+        else s.query(Market).filter_by(status="PURCHASED").all()
+    for m in rows:
+        if m.status != "PURCHASED": continue
+        q, cost = m.actual_qty, m.unit_cost
         if m.product_id:
-            p = get(s, Product, m.product_id); p.cost_price = cost or p.cost_price
-            move(s, u, p, q, "RESTOCK", "Market purchase approved")
+            p = get(s, Product, m.product_id)
+            if cost: p.cost_price = cost
+            move(s, u, p, q, "RESTOCK", "Market purchase recorded")
         else:
-            create(s, u, {**row(m), "costPrice": cost, "sellingPrice": m.selling_price or round(cost * 1.5), "lowStockThreshold": 2}, q, "New item from Market List")
-        m.status, m.actual_qty, m.unit_cost, m.approved_at = "APPROVED", q, cost, datetime.now()
+            create(s, u, {**row(m), "costPrice": cost, "sellingPrice": m.selling_price or round((cost or 0) * 1.5), "lowStockThreshold": 2}, q, "New item from Market List")
+        m.status = "RESTOCKED"
     return {}
 @app.delete("/api/transactions/{id}")
 def delete_transaction(id: str, s=Depends(db, scope="function"), u=Depends(admin)):

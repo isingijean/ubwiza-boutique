@@ -80,6 +80,14 @@ Notes:
   `frontend/.env` out of commits. They are ignored, and `.env.example` files
   exist for anyone cloning the repo.
 
+## Market List workflow
+
+1. The manager proposes items to buy (existing products or new items) with a planned quantity and estimated unit cost. Proposals wait for approval and change nothing in stock.
+2. An admin approves proposals; approved items form the official list, and their planned quantity × planned cost becomes the approved budget.
+3. Back from the market, the manager records each approved item as bought (actual quantity and unit cost paid) or missed, and can record purchases that were never on the list.
+4. The Market screen compares the approved budget with the actual spend of items waiting to be restocked, item by item and in total.
+5. An admin finalizes the recorded purchases; bought quantities are restocked, new items become products, and rows are marked restocked. Missed items stay visible for the next trip.
+
 ## Render environment variables
 
 Backend service:

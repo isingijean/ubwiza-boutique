@@ -36,7 +36,7 @@ class Movement(Base):
 class Request(Base):
     __tablename__="customer_requests"; id=PK(); name=S(); category=S(40); variant=S(80); note=S(255); request_count=I(1); image_url=Column(Img); sent_to_market=Column(Boolean,default=False); created_at=At()
 class Market(Base):
-    __tablename__="market_list"; id=PK(); product_id=FK("products",True); name=S(); category=S(40); size=S(30); color=S(40); is_new_item=Column(Boolean,default=False); planned_qty=I(1); actual_qty=I(1); unit_cost=I(); selling_price=I(); image_url=Column(Img); status=S(10); note=S(255); approved_at=Column(DateTime); created_at=At()
+    __tablename__="market_list"; id=PK(); product_id=FK("products",True); name=S(); category=S(40); size=S(30); color=S(40); is_new_item=Column(Boolean,default=False); planned_qty=I(1); planned_cost=I(); actual_qty=I(1); unit_cost=I(); selling_price=I(); image_url=Column(Img); status=S(12); note=S(255); approved_at=Column(DateTime); created_at=At()
 class Category(Base):
     __tablename__="categories"; id=PK(); name=S(40,unique=True)
 
