@@ -1,0 +1,521 @@
+import base64, hashlib, hmac, io, os, re, smtplib, time, uuid
+from datetime import datetime
+from email.message import EmailMessage
+from pathlib import Path
+from fastapi import FastAPI, Depends, HTTPException, Header
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table as PDFTable,
+    TableStyle as PDFTableStyle,
+    PageBreak,
+)
+from reportlab.lib.utils import ImageReader
+from config import (
+    SECRET, CORS_ORIGINS, SMTP_HOST, SMTP_PORT, SMTP_USERNAME,
+    SMTP_PASSWORD, SMTP_FROM, SMTP_DEFAULT_TO, SMTP_USE_TLS, SMTP_TIMEOUT,
+    APP_NAME, UPLOAD_DIR,
+)
+from models import *
+
+app = FastAPI(title=APP_NAME)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_origin_regex=r"https://.*\.onrender\.com",
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+UPLOAD_PATH = Path(UPLOAD_DIR)
+UPLOAD_PATH.mkdir(parents=True, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=str(UPLOAD_PATH)))
+
+LOGO_PATH = Path(__file__).with_name("logo.png")
+
+@app.get("/logo.png")
+def logo():
+    if not LOGO_PATH.exists():
+        raise HTTPException(404, "Logo not found")
+    return FileResponse(LOGO_PATH, media_type="image/png")
+
+def fail(msg, code=400): raise HTTPException(code, msg)
+def hash_pw(p, salt=None):
+    salt = salt or os.urandom(16).hex()
+    return salt + "$" + hashlib.pbkdf2_hmac("sha256", p.encode(), salt.encode(), 200_000).hex()
+def sign(s): return hmac.new(SECRET.encode(), s.encode(), "sha256").hexdigest()
+def db():
+    with Session() as s:
+        yield s
+        s.commit()
+
+@app.on_event("startup")
+def initialize_database():
+    try:
+        Base.metadata.create_all(engine)
+        with Session.begin() as s:
+            if s.query(User).first():
+                return
+            s.add_all([
+                User(username=ADMIN_USERNAME, role="admin", password_hash=hash_pw(ADMIN_PASSWORD)),
+                User(username=MANAGER_USERNAME, role="manager", password_hash=hash_pw(MANAGER_PASSWORD)),
+            ])
+    except Exception as error:
+        print(f"Database startup initialization failed: {type(error).__name__}", flush=True)
+
+@app.get("/api/health")
+def health():
+    try:
+        with Session() as s:
+            return {
+                "database": "ok",
+                "users": s.query(User).count(),
+            }
+    except Exception as error:
+        raise HTTPException(503, f"Database unavailable: {type(error).__name__}")
+
+def user(authorization: str = Header(""), s=Depends(db, scope="function")):
+    try:
+        uid, exp, sig = authorization.removeprefix("Bearer ").split(".")
+        assert hmac.compare_digest(sig, sign(f"{uid}.{exp}")) and int(exp) > time.time()
+        u = s.get(User, int(uid)); assert u.active
+        return u
+    except Exception: fail("Please sign in", 401)
+def admin(u=Depends(user)):
+    if u.role != "admin": fail("Admin only", 403)
+    return u
+
+@app.post("/api/login")
+def login(b: dict, s=Depends(db, scope="function")):
+    u = s.query(User).filter_by(username=b.get("username"), active=True).first()
+    if not u or not hmac.compare_digest(u.password_hash, hash_pw(b.get("password", ""), u.password_hash.split("$")[0])):
+        fail("Wrong username or password", 401)
+    t = f"{u.id}.{int(time.time()) + 43200}"
+    return {"token": f"{t}.{sign(t)}", "username": u.username, "role": u.role}
+
+@app.get("/api/users")
+def users(s=Depends(db, scope="function"), _=Depends(admin)):
+    return [{"id": u.id, "username": u.username, "role": u.role, "active": u.active} for u in s.query(User)]
+@app.post("/api/users")
+def save_user(b: dict, s=Depends(db, scope="function"), me=Depends(admin)):
+    name, pw = b.get("username", "").strip(), b.get("password", "")
+    u = s.query(User).filter_by(username=name).first()
+    if not name or (pw and len(pw) < 8) or (not u and not pw): fail("Username and password (8+ characters) required")
+    if u and u.id == me.id and (b.get("role") != "admin" or not b.get("active", True)): fail("You cannot demote or disable yourself")
+    if not u: u = User(username=name); s.add(u)
+    u.role = "admin" if b.get("role") == "admin" else "manager"; u.active = b.get("active", True)
+    if pw: u.password_hash = hash_pw(pw)
+    return {}
+
+def camel(k): return re.sub(r"_(\w)", lambda m: m[1].upper(), k)
+def row(o): return {camel(c.name): getattr(o, c.name) for c in o.__table__.columns}
+def image(v):
+    m = re.match(r"data:image/(jpeg|png|webp);base64,(.+)", v or "")
+    if not m: return v or ""
+    data = base64.b64decode(m[2])
+    if len(data) > 2_000_000: fail("Image too large")
+    path = UPLOAD_PATH / f"{uuid.uuid4().hex}.{m[1]}"
+    with path.open("wb") as f: f.write(data)
+    return f"/uploads/{path.name}"
+def num(v, low=0):
+    try: n = int(float(v or 0))
+    except ValueError: fail("Invalid number")
+    if n < low: fail(f"Number must be at least {low}")
+    return n
+def get(s, model, id):
+    return s.query(model).filter_by(id=id).with_for_update().first() or fail("Not found", 404)
+def move(s, u, p, qty, kind, note):
+    if p.stock_quantity + qty < 0: fail(f"Not enough stock for {p.name}")
+    p.stock_quantity += qty
+    s.add(Movement(product_id=p.id, change_amount=qty, movement_type=kind, note=note[:255], user_id=u.id))
+def create(s, u, b, qty, note):
+    sku = (b.get("sku") or "").strip() or f"{b.get('category','ITM')[:3].upper()}-{uuid.uuid4().hex[:6].upper()}"
+    if s.query(Product).filter_by(sku=sku).first(): fail("SKU already exists")
+    p = Product(sku=sku, stock_quantity=0, image_url=image(b.get("imageUrl")),
+        **{k: b.get(k) or "" for k in ("name","category","size","color")},
+        cost_price=num(b.get("costPrice")), selling_price=num(b.get("sellingPrice")), low_stock_threshold=num(b.get("lowStockThreshold", 2)))
+    s.add(p); s.flush()
+    if qty: move(s, u, p, qty, "NEW", note)
+
+@app.get("/api/state")
+def state(s=Depends(db, scope="function"), _=Depends(user)):
+    now = datetime.now()
+    prods = {p.id: p for p in s.query(Product).order_by(Product.id.desc())}
+    items, sold, last = {}, {}, {}
+    txns = s.query(Transaction).order_by(Transaction.id.desc()).all()
+    dates = {t.id: t.created_at for t in txns}
+    for i in s.query(Item):
+        p, d = prods[i.product_id], dates[i.transaction_id]
+        items.setdefault(i.transaction_id, []).append({"productId": p.id, "name": p.name, "imageUrl": p.image_url,
+            "qty": i.quantity, "price": i.unit_price_at_sale, "originalPrice": i.original_price})
+        last[p.id] = max(d, last.get(p.id, d))
+        if (now - d).days < 14: sold[p.id] = sold.get(p.id, 0) + i.quantity
+    return {
+        "products": [{**row(p), "salesVelocity": sold.get(p.id, 0) / 14,
+            "daysSinceLastSale": (now - last.get(p.id, p.created_at)).days} for p in prods.values()],
+        "transactions": [{"id": t.receipt_code, "date": t.created_at, "items": items.get(t.id, []), "subtotal": t.subtotal,
+            "discount": t.discount, "total": t.total_amount, "paymentMethod": t.payment_method} for t in txns],
+        "movements": [{**row(m), "type": m.movement_type, "productName": prods[m.product_id].name,
+            "productImage": prods[m.product_id].image_url} for m in s.query(Movement).order_by(Movement.id.desc())],
+        "requests": [{**row(r), "count": r.request_count} for r in s.query(Request).order_by(Request.request_count.desc())],
+        "marketList": [row(m) for m in s.query(Market).order_by(Market.id.desc())]}
+
+@app.post("/api/products")
+def add_product(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    if not b.get("name", "").strip(): fail("Name required")
+    create(s, u, b, num(b.get("stockQuantity")), "Initial product registration"); return {}
+@app.post("/api/products/{id}/stock")
+def stock(id: int, b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    kind, qty = b.get("type"), num(b.get("qty"), 1)
+    if kind not in ("RESTOCK", "RETURN", "DAMAGE"): fail("Invalid type")
+    move(s, u, get(s, Product, id), -qty if kind == "DAMAGE" else qty, kind, b.get("note") or kind.title()); return {}
+@app.post("/api/sales")
+def sale(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    if not b.get("items"): fail("Cart is empty")
+    t = Transaction(receipt_code="TXN-" + uuid.uuid4().hex[:8].upper(), payment_method=b.get("paymentMethod", "Cash"), user_id=u.id)
+    s.add(t); s.flush(); sub = 0
+    for c in sorted(b["items"], key=lambda c: c["productId"]):
+        p, q, price = get(s, Product, c["productId"]), num(c["qty"], 1), num(c["unitPrice"])
+        s.add(Item(transaction_id=t.id, product_id=p.id, quantity=q, original_price=p.selling_price, unit_price_at_sale=price))
+        move(s, u, p, -q, "SALE", f"Receipt {t.receipt_code}"); sub += q * price
+    t.subtotal, t.discount = sub, min(num(b.get("discount")), sub)
+    t.total_amount = sub - t.discount
+    return {"code": t.receipt_code, "total": t.total_amount}
+
+@app.post("/api/requests")
+def add_request(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
+    s.add(Request(**{k: b.get(k) or "" for k in ("name","category","variant","note")}, image_url=image(b.get("imageUrl")))); return {}
+@app.post("/api/requests/{id}/{action}")
+def act_request(id: int, action: str, s=Depends(db, scope="function"), _=Depends(user)):
+    r = get(s, Request, id)
+    if action == "plus": r.request_count += 1
+    elif not r.sent_to_market:
+        r.sent_to_market = True
+        size, _, color = (r.variant or "").partition("•")
+        q = max(2, r.request_count)
+        s.add(Market(name=r.name, category=r.category, size=size.strip(), color=color.strip(), is_new_item=True,
+            planned_qty=q, actual_qty=q, image_url=r.image_url, status="PENDING", note=f"Customer requests: {r.request_count}"))
+    return {}
+@app.post("/api/market")
+def add_market(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
+    q = num(b.get("plannedQty", 5), 1)
+    if b.get("productId"):
+        p = get(s, Product, b["productId"])
+        if s.query(Market).filter_by(product_id=p.id, status="PENDING").first(): fail("Already on the pending Market List")
+        d = {k: getattr(p, k) for k in ("name","category","size","color","selling_price","image_url")}
+        d.update(product_id=p.id, unit_cost=p.cost_price)
+    else:
+        if not b.get("name", "").strip(): fail("Item name required")
+        d = {k: b.get(k) or "" for k in ("name","category","size","color")}
+        d.update(is_new_item=True, unit_cost=num(b.get("unitCost")), selling_price=num(b.get("sellingPrice")))
+    s.add(Market(**d, planned_qty=q, actual_qty=q, status="PENDING", note=b.get("note") or "")); return {}
+@app.post("/api/market/approve")
+def approve(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    for x in b["items"]:
+        m = get(s, Market, x["id"])
+        if m.status != "PENDING": continue
+        q, cost = num(x.get("actualQty"), 1), num(x.get("unitCost"))
+        if m.product_id:
+            p = get(s, Product, m.product_id); p.cost_price = cost or p.cost_price
+            move(s, u, p, q, "RESTOCK", "Market purchase approved")
+        else:
+            create(s, u, {**row(m), "costPrice": cost, "sellingPrice": m.selling_price or round(cost * 1.5), "lowStockThreshold": 2}, q, "New item from Market List")
+        m.status, m.actual_qty, m.unit_cost, m.approved_at = "APPROVED", q, cost, datetime.now()
+    return {}
+@app.delete("/api/market/{id}")
+def remove(id: int, s=Depends(db, scope="function"), _=Depends(user)):
+    s.delete(get(s, Market, id)); return {}
+
+def format_rwf(amount):
+    return f"{int(amount or 0):,} RWF"
+
+def create_report_pdf(period_label, period, generated_by, txns, items_by_txn, movements, products, low_stock):
+    buffer = io.BytesIO()
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="ReportTitle",
+        parent=styles["Title"],
+        fontSize=22,
+        textColor=colors.HexColor("#312E81"),
+        alignment=TA_CENTER,
+        spaceAfter=4,
+    ))
+    styles.add(ParagraphStyle(
+        name="ReportSubtitle",
+        parent=styles["Normal"],
+        fontSize=9,
+        textColor=colors.HexColor("#64748B"),
+        alignment=TA_CENTER,
+        spaceAfter=14,
+    ))
+    styles.add(ParagraphStyle(
+        name="Section",
+        parent=styles["Heading2"],
+        fontSize=12,
+        textColor=colors.HexColor("#312E81"),
+        spaceBefore=10,
+        spaceAfter=6,
+    ))
+
+    def header_footer(canvas, doc):
+        canvas.saveState()
+        canvas.setFillColor(colors.white)
+        canvas.rect(0, A4[1] - 20 * mm, A4[0], 20 * mm, fill=1, stroke=0)
+        canvas.setFillColor(colors.HexColor("#312E81"))
+        canvas.rect(0, A4[1] - 20 * mm, A4[0], 2 * mm, fill=1, stroke=0)
+        try:
+            canvas.drawImage(
+                ImageReader(str(LOGO_PATH)),
+                15 * mm,
+                A4[1] - 18 * mm,
+                width=58 * mm,
+                height=15 * mm,
+                preserveAspectRatio=True,
+                mask="auto",
+            )
+        except Exception:
+            canvas.setFillColor(colors.HexColor("#312E81"))
+            canvas.setFont("Helvetica-Bold", 10)
+            canvas.drawString(15 * mm, A4[1] - 10 * mm, APP_NAME.upper())
+        canvas.setFillColor(colors.HexColor("#312E81"))
+        canvas.setFont("Helvetica", 8)
+        canvas.drawRightString(A4[0] - 15 * mm, A4[1] - 10 * mm, f"{period_label.upper()} REPORT")
+        canvas.setStrokeColor(colors.HexColor("#CBD5E1"))
+        canvas.line(15 * mm, 12 * mm, A4[0] - 15 * mm, 12 * mm)
+        canvas.setFillColor(colors.HexColor("#64748B"))
+        canvas.setFont("Helvetica", 8)
+        canvas.drawString(15 * mm, 7.5 * mm, f"Generated by {generated_by}")
+        canvas.drawRightString(A4[0] - 15 * mm, 7.5 * mm, f"Page {doc.page}")
+        canvas.restoreState()
+
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=15 * mm,
+        leftMargin=15 * mm,
+        topMargin=18 * mm,
+        bottomMargin=17 * mm,
+        title=f"{APP_NAME} {period_label} Report",
+    )
+    story = [
+        Paragraph("Activity Report", styles["ReportTitle"]),
+        Paragraph(
+            f"{period_label} performance | Generated {datetime.now().strftime('%d %B %Y at %H:%M')}",
+            styles["ReportSubtitle"],
+        ),
+    ]
+
+    revenue = sum(t.total_amount for t in txns)
+    items_sold = sum(i.quantity for items in items_by_txn.values() for i in items)
+    cost = sum(i.quantity * next(
+        (p.cost_price for p in products if p.id == i.product_id),
+        int(i.original_price * 0.6),
+    ) for items in items_by_txn.values() for i in items)
+    profit = revenue - cost
+
+    kpi_data = [
+        [Paragraph("REVENUE", styles["Normal"]), Paragraph("PROFIT", styles["Normal"]),
+         Paragraph("TRANSACTIONS", styles["Normal"]), Paragraph("ITEMS SOLD", styles["Normal"])],
+        [Paragraph(f"<b>{format_rwf(revenue)}</b>", styles["Normal"]),
+         Paragraph(f"<b>{format_rwf(profit)}</b>", styles["Normal"]),
+         Paragraph(f"<b>{len(txns)}</b>", styles["Normal"]),
+         Paragraph(f"<b>{items_sold}</b>", styles["Normal"])],
+    ]
+    kpi_table = PDFTable(kpi_data, colWidths=[43 * mm, 43 * mm, 43 * mm, 43 * mm])
+    kpi_table.setStyle(PDFTableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#64748B")),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.extend([kpi_table, Paragraph("Sales & Receipts", styles["Section"])])
+
+    if txns:
+        sales_rows = [["Receipt", "Date", "Payment", "Subtotal", "Discount", "Total"]]
+        for t in txns:
+            sales_rows.append([
+                t.receipt_code,
+                t.created_at.strftime("%d %b %Y %H:%M"),
+                t.payment_method,
+                format_rwf(t.subtotal),
+                format_rwf(t.discount),
+                format_rwf(t.total_amount),
+            ])
+        sales_table = PDFTable(sales_rows, repeatRows=1, colWidths=[30 * mm, 38 * mm, 25 * mm, 25 * mm, 25 * mm, 29 * mm])
+        sales_table.setStyle(PDFTableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#312E81")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("ALIGN", (3, 1), (-1, -1), "RIGHT"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#CBD5E1")),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        story.append(sales_table)
+    else:
+        story.append(Paragraph("No sales recorded in this period.", styles["Normal"]))
+
+    story.append(Paragraph("Items Sold", styles["Section"]))
+    sales_by_product = {}
+    for transaction_id, items in items_by_txn.items():
+        for i in items:
+            product = next((p for p in products if p.id == i.product_id), None)
+            name = product.name if product else f"Product #{i.product_id}"
+            entry = sales_by_product.setdefault(name, {"qty": 0, "revenue": 0})
+            entry["qty"] += i.quantity
+            entry["revenue"] += i.quantity * i.unit_price_at_sale
+    if sales_by_product:
+        item_rows = [["Product", "Quantity", "Revenue"]]
+        for name, values in sorted(sales_by_product.items(), key=lambda x: x[1]["qty"], reverse=True):
+            item_rows.append([name, str(values["qty"]), format_rwf(values["revenue"])])
+        item_table = PDFTable(item_rows, repeatRows=1, colWidths=[105 * mm, 28 * mm, 39 * mm])
+        item_table.setStyle(PDFTableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#059669")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#CBD5E1")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F0FDF4")]),
+        ]))
+        story.append(item_table)
+    else:
+        story.append(Paragraph("No items sold in this period.", styles["Normal"]))
+
+    story.append(Paragraph("Stock Movements", styles["Section"]))
+    if movements:
+        movement_rows = [["Date", "Product", "Type", "Change", "Note"]]
+        for m in movements:
+            product = next((p for p in products if p.id == m.product_id), None)
+            movement_rows.append([
+                m.created_at.strftime("%d %b %Y %H:%M"),
+                product.name if product else f"Product #{m.product_id}",
+                m.movement_type,
+                f"{m.change_amount:+d}",
+                m.note,
+            ])
+        movement_table = PDFTable(movement_rows, repeatRows=1, colWidths=[34 * mm, 44 * mm, 24 * mm, 18 * mm, 52 * mm])
+        movement_table.setStyle(PDFTableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#475569")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 7),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#CBD5E1")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+        ]))
+        story.append(movement_table)
+    else:
+        story.append(Paragraph("No stock movements in this period.", styles["Normal"]))
+
+    story.append(Paragraph("Low Stock Alerts", styles["Section"]))
+    if low_stock:
+        stock_rows = [["Product", "Category", "Stock", "Threshold"]]
+        for p in low_stock:
+            stock_rows.append([p.name, p.category, str(p.stock_quantity), str(p.low_stock_threshold)])
+        stock_table = PDFTable(stock_rows, repeatRows=1, colWidths=[90 * mm, 40 * mm, 20 * mm, 22 * mm])
+        stock_table.setStyle(PDFTableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#B45309")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#CBD5E1")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFFBEB")]),
+        ]))
+        story.append(stock_table)
+    else:
+        story.append(Paragraph("No low-stock products.", styles["Normal"]))
+
+    doc.build(story, onFirstPage=header_footer, onLaterPages=header_footer)
+    return buffer.getvalue()
+
+@app.post("/api/reports/email")
+def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    if not SMTP_USERNAME or not SMTP_PASSWORD:
+        fail("SMTP is not configured", 500)
+
+    period = b.get("period", "daily")
+    if period not in ("daily", "weekly", "monthly", "all"):
+        fail("Invalid report period")
+
+    recipient = (b.get("email") or SMTP_DEFAULT_TO).strip()
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", recipient):
+        fail("A valid recipient email is required")
+
+    now = datetime.now()
+    def in_period(d):
+        if period == "all":
+            return True
+        if period == "daily":
+            return d.date() == now.date()
+        if period == "weekly":
+            return (now - d).days <= 7
+        return d.year == now.year and d.month == now.month
+
+    txns = s.query(Transaction).order_by(Transaction.id.desc()).all()
+    filtered = [t for t in txns if in_period(t.created_at)]
+    revenue = sum(t.total_amount for t in filtered)
+    all_items = s.query(Item).all()
+    filtered_ids = {t.id for t in filtered}
+    items_sold = sum(i.quantity for i in all_items if i.transaction_id in filtered_ids)
+    movements = s.query(Movement).order_by(Movement.id.desc()).all()
+    filtered_movements = [m for m in movements if in_period(m.created_at)]
+    products = s.query(Product).order_by(Product.name).all()
+    low_stock = [p for p in products if p.stock_quantity <= p.low_stock_threshold]
+
+    period_label = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly", "all": "General"}[period]
+    items_by_txn = {
+        t.id: s.query(Item).filter_by(transaction_id=t.id).all()
+        for t in filtered
+    }
+    pdf_bytes = create_report_pdf(
+        period_label,
+        period,
+        u.username,
+        filtered,
+        items_by_txn,
+        filtered_movements,
+        products,
+        low_stock,
+    )
+    message = EmailMessage()
+    message["Subject"] = f"{APP_NAME} - {period_label} Activity Report"
+    message["From"] = SMTP_FROM
+    message["To"] = recipient
+    message.set_content(
+        f"{period_label} report\n\n"
+        f"Transactions: {len(filtered)}\n"
+        f"Items sold: {items_sold}\n"
+        f"Revenue: {format_rwf(revenue)}\n\n"
+        f"Generated by {u.username}."
+    )
+    message.add_attachment(
+        pdf_bytes,
+        maintype="application",
+        subtype="pdf",
+        filename=f"ubwiza-{period}-report.pdf",
+    )
+    try:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT) as smtp:
+            smtp.ehlo()
+            if SMTP_USE_TLS:
+                smtp.starttls()
+            smtp.login(SMTP_USERNAME, SMTP_PASSWORD)
+            smtp.send_message(message)
+    except Exception as e:
+        fail(f"Could not send report: {str(e)}", 502)
+
+    return {"recipient": recipient, "sent": True}

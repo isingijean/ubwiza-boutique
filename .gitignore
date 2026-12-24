@@ -1,0 +1,21 @@
+# Secrets and local-only environment files (use *.env.example as templates).
+deployment.env
+*.env
+!*.env.example
+backend/.env
+backend/.env.render
+frontend/.env
+frontend/.env.render
+
+# Python
+backend/venv/
+backend/__pycache__/
+__pycache__/
+*.pyc
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# Runtime data (Render keeps uploads on its persistent disk)
+backend/uploads/

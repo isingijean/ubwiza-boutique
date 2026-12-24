@@ -1,0 +1,7 @@
+fastapi>=0.121
+uvicorn
+sqlalchemy
+# pymysql>=1.1 accepts an ssl.SSLContext as the ssl connect argument (DB_SSL)
+pymysql>=1.1
+cryptography
+reportlab>=4.4

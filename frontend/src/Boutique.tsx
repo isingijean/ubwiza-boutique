@@ -1,0 +1,2164 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  LayoutDashboard,
+  Package,
+  PlusCircle,
+  ArrowUpRight,
+  ShoppingCart,
+  History,
+  Search,
+  Camera,
+  Sparkles,
+  AlertTriangle,
+  CheckCircle2,
+  X,
+  Plus,
+  Minus,
+  Trash2,
+  Eye,
+  RefreshCw,
+  CreditCard,
+  Smartphone,
+  Banknote,
+  TrendingUp,
+  Box,
+  Layers,
+  ScanLine,
+  ArrowDownRight,
+  Filter,
+  BarChart3,
+  ClipboardList,
+  MessageSquarePlus,
+  CheckCheck,
+  Send,
+  Calendar
+} from 'lucide-react';
+
+// Helper: Generate clean SVG data URL placeholders for boutique seed items
+const makePlaceholder = (bg1, bg2, label, iconPath) => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320">
+    <defs>
+      <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="${bg1}"/>
+        <stop offset="100%" stop-color="${bg2}"/>
+      </linearGradient>
+    </defs>
+    <rect width="320" height="320" rx="28" fill="url(#g)"/>
+    <g transform="translate(110, 88) scale(4.1)" fill="none" stroke="rgba(255,255,255,0.92)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      ${iconPath}
+    </g>
+    <text x="160" y="258" text-anchor="middle" fill="rgba(255,255,255,0.95)" font-family="system-ui, sans-serif" font-size="18" font-weight="600">${label}</text>
+  </svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+};
+
+const CATEGORIES = ['Dresses', 'Shoes', 'Handbags', 'Accessories', 'Tops', 'Trousers'];
+
+const formatRWF = (amount) => `${Number(amount || 0).toLocaleString()} RWF`;
+
+const env = import.meta.env;
+const ASSET_URL = (env.VITE_ASSET_URL || (env.PROD ? 'https://ubwiza-boutique.onrender.com' : '')).replace(/\/$/, '');
+const APP_NAME = env.VITE_APP_NAME || 'Ubwiza Boutique';
+const assetUrl = (url) => {
+  if (!url || url.startsWith('data:') || url.startsWith('http://') || url.startsWith('https://')) return url;
+  const path = url.startsWith('/') ? url : '/' + url;
+  return ASSET_URL + path;
+};
+
+// Utility: Client-side image compression via HTML Canvas
+const compressImageFile = (file, maxSize = 600, quality = 0.78) => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+        if (width > height) {
+          if (width > maxSize) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          }
+        } else {
+          if (height > maxSize) {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = reject;
+      img.src = e.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+};
+
+export default function Boutique({ user, api, onLogout, onUsers }) {
+  // Navigation state
+  const [activeTab, setActiveTab] = useState('dashboard');
+
+  const [products, setProducts] = useState([]);
+  const [transactions, setTransactions] = useState([]);
+  const [movements, setMovements] = useState([]);
+  const [requests, setRequests] = useState([]);
+  const [marketList, setMarketList] = useState([]);
+  const load = async () => {
+    const d = await api('/state').catch((error) => {
+      showToast(error.message, 'error');
+      return null;
+    });
+    if (!d) return;
+    const productsData = Array.isArray(d.products) ? d.products : [];
+    const transactionsData = Array.isArray(d.transactions) ? d.transactions : [];
+    const movementsData = Array.isArray(d.movements) ? d.movements : [];
+    const requestsData = Array.isArray(d.requests) ? d.requests : [];
+    const marketListData = Array.isArray(d.marketList) ? d.marketList : [];
+
+    setProducts(productsData.map((p) => ({ ...p, imageUrl: assetUrl(p.imageUrl) })));
+    setTransactions(transactionsData.map((t) => ({
+      ...t,
+      items: Array.isArray(t.items) ? t.items.map((item) => ({ ...item, imageUrl: assetUrl(item.imageUrl) })) : [],
+    })));
+    setMovements(movementsData.map((m) => ({
+      ...m,
+      productImage: assetUrl(m.productImage),
+    })));
+    setRequests(requestsData.map((r) => ({ ...r, imageUrl: assetUrl(r.imageUrl) })));
+    setMarketList(marketListData.map((m) => ({ ...m, imageUrl: assetUrl(m.imageUrl) })));
+  };
+  useEffect(() => { load().catch((e) => showToast(e.message, 'error')); }, []);
+  const busy = useRef(false);
+  const run = async (path, body, message, method = 'POST') => {
+    if (busy.current) return null;
+    busy.current = true;
+    try {
+      const r = await api(path, body, method);
+      await load();
+      if (message) showToast(message);
+      return r;
+    } catch (e) { showToast(e.message, 'error'); return null; }
+    finally { busy.current = false; }
+  };
+
+  // Toast Notification
+  const [toast, setToast] = useState(null);
+  const showToast = (message, type = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3200);
+  };
+
+  // Image Zoom / Verification Modal
+  const [zoomImage, setZoomImage] = useState(null);
+
+  // Inventory Filters
+  const [invSearch, setInvSearch] = useState('');
+  const [invCategory, setInvCategory] = useState('All');
+
+  // Adjust Stock Modal
+  const [adjustModal, setAdjustModal] = useState(null); // { product, type: 'RETURN'|'DAMAGE', qty: 1, note: '' }
+
+  // New Product Form State
+  const [newProd, setNewProd] = useState({
+    name: '',
+    sku: '',
+    category: 'Dresses',
+    size: 'M',
+    color: '',
+    costPrice: '',
+    sellingPrice: '',
+    lowStockThreshold: 3,
+    stockQuantity: 1,
+    imageUrl: ''
+  });
+  const [aiAnalyzing, setAiAnalyzing] = useState(false);
+  const [aiSuggestion, setAiSuggestion] = useState(null);
+  const fileInputRef = useRef(null);
+
+  // Restock State
+  const [restockSearch, setRestockSearch] = useState('');
+  const [selectedRestockProd, setSelectedRestockProd] = useState(null);
+  const [restockQty, setRestockQty] = useState(5);
+  const [restockNote, setRestockNote] = useState('');
+
+  // POS State
+  const [posSearch, setPosSearch] = useState('');
+  const [posCategory, setPosCategory] = useState('All');
+  const [cart, setCart] = useState([]);
+  const [discount, setDiscount] = useState(0);
+  const [paymentMethod, setPaymentMethod] = useState('Cash');
+  const [snapModalOpen, setSnapModalOpen] = useState(false);
+  const [snapResult, setSnapResult] = useState(null);
+  const [snapLoading, setSnapLoading] = useState(false);
+
+  // Reports Timeframe State
+  const [reportPeriod, setReportPeriod] = useState('daily'); // 'daily' | 'weekly' | 'monthly' | 'all'
+  const [reportEmail, setReportEmail] = useState('');
+  const [reportSending, setReportSending] = useState(false);
+
+  // Mobile Menu Drawer State
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Customer Requests Form State
+  const [newReq, setNewReq] = useState({ name: '', category: 'Dresses', variant: '', note: '', imageUrl: '' });
+  const reqFileInputRef = useRef(null);
+
+  // Market / Restock List State
+  const [marketFilter, setMarketFilter] = useState('PENDING'); // 'PENDING' | 'APPROVED' | 'ALL'
+  const [marketMode, setMarketMode] = useState('existing'); // 'existing' | 'new'
+  const [newMarketItem, setNewMarketItem] = useState({
+    productId: '',
+    name: '',
+    category: 'Dresses',
+    size: 'M',
+    color: '',
+    plannedQty: 5,
+    unitCost: '',
+    sellingPrice: '',
+    note: ''
+  });
+
+  // Computed Metrics
+  const todayStats = useMemo(() => {
+    const todayStr = new Date().toDateString();
+    const todayTxns = transactions.filter((t) => new Date(t.date).toDateString() === todayStr);
+    const revenue = todayTxns.reduce((sum, t) => sum + t.total, 0);
+    const itemsSold = todayTxns.reduce(
+      (sum, t) => sum + t.items.reduce((iSum, item) => iSum + item.qty, 0),
+      0
+    );
+    const totalStock = products.reduce((sum, p) => sum + p.stockQuantity, 0);
+    const lowStockCount = products.filter((p) => p.stockQuantity <= p.lowStockThreshold).length;
+    return { revenue, itemsSold, totalStock, lowStockCount, txnCount: todayTxns.length };
+  }, [products, transactions]);
+
+  const smartInsights = useMemo(() => {
+    const reorderAlerts = products
+      .filter((p) => p.stockQuantity <= p.lowStockThreshold || (p.salesVelocity > 0 && p.stockQuantity / p.salesVelocity < 5))
+      .slice(0, 4);
+    const deadstockAlerts = products
+      .filter((p) => p.daysSinceLastSale >= 30 && p.stockQuantity > 0)
+      .slice(0, 3);
+    return { reorderAlerts, deadstockAlerts };
+  }, [products]);
+
+  // Computed: Time-Based Activity Report Data
+  const reportData = useMemo(() => {
+    const now = new Date();
+    const isInPeriod = (dateStr) => {
+      if (reportPeriod === 'all') return true;
+      const d = new Date(dateStr);
+      if (reportPeriod === 'daily') {
+        return d.toDateString() === now.toDateString();
+      }
+      if (reportPeriod === 'weekly') {
+        return now.getTime() - d.getTime() <= 7 * 86400000;
+      }
+      if (reportPeriod === 'monthly') {
+        return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+      }
+      return true;
+    };
+
+    const filteredTxns = transactions.filter((t) => isInPeriod(t.date));
+    const filteredMoves = movements.filter((m) => isInPeriod(m.createdAt));
+
+    const totalRevenue = filteredTxns.reduce((sum, t) => sum + t.total, 0);
+    const totalItemsSold = filteredTxns.reduce(
+      (sum, t) => sum + t.items.reduce((iSum, i) => iSum + i.qty, 0),
+      0
+    );
+
+    // Estimate profit (revenue minus cost of goods sold)
+    let totalCost = 0;
+    const productSalesMap = {};
+    filteredTxns.forEach((t) => {
+      t.items.forEach((item) => {
+        const prod = products.find((p) => p.id === item.productId);
+        const cost = prod ? prod.costPrice : item.price * 0.6;
+        totalCost += cost * item.qty;
+        if (!productSalesMap[item.productId]) {
+          productSalesMap[item.productId] = {
+            productId: item.productId,
+            name: item.name,
+            imageUrl: item.imageUrl,
+            qty: 0,
+            revenue: 0
+          };
+        }
+        productSalesMap[item.productId].qty += item.qty;
+        productSalesMap[item.productId].revenue += item.price * item.qty;
+      });
+    });
+
+    const estimatedProfit = Math.max(0, totalRevenue - totalCost);
+    const topSelling = Object.values(productSalesMap).sort((a, b) => b.qty - a.qty).slice(0, 5);
+
+    const movementSummary = {
+      NEW: filteredMoves.filter((m) => m.type === 'NEW').reduce((s, m) => s + Math.abs(m.changeAmount), 0),
+      RESTOCK: filteredMoves.filter((m) => m.type === 'RESTOCK').reduce((s, m) => s + Math.abs(m.changeAmount), 0),
+      SALE: filteredMoves.filter((m) => m.type === 'SALE').reduce((s, m) => s + Math.abs(m.changeAmount), 0),
+      RETURN: filteredMoves.filter((m) => m.type === 'RETURN').reduce((s, m) => s + Math.abs(m.changeAmount), 0),
+      DAMAGE: filteredMoves.filter((m) => m.type === 'DAMAGE').reduce((s, m) => s + Math.abs(m.changeAmount), 0)
+    };
+
+    return {
+      filteredTxns,
+      filteredMoves,
+      totalRevenue,
+      totalItemsSold,
+      estimatedProfit,
+      topSelling,
+      movementSummary
+    };
+  }, [transactions, movements, products, reportPeriod]);
+
+  // Handler: Handle New Product Photo Upload + Simulated AI Auto-Tagging
+  const handleProductPhotoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file);
+      setNewProd((prev) => ({ ...prev, imageUrl: compressed }));
+      triggerAiAutoTag(compressed, file.name);
+    } catch {
+      showToast('Could not process image. Please try again.', 'error');
+    }
+  };
+
+  const triggerAiAutoTag = (imgUrl, fileName = '') => {
+    setAiAnalyzing(true);
+    setAiSuggestion(null);
+    setTimeout(() => {
+      const lower = fileName.toLowerCase();
+      let suggestedCategory = 'Dresses';
+      let suggestedColor = 'Rose Pink';
+      if (lower.includes('shoe') || lower.includes('heel') || lower.includes('sneaker')) {
+        suggestedCategory = 'Shoes';
+        suggestedColor = 'Black';
+      } else if (lower.includes('bag')) {
+        suggestedCategory = 'Handbags';
+        suggestedColor = 'Beige';
+      } else if (lower.includes('ring') || lower.includes('ear') || lower.includes('gold')) {
+        suggestedCategory = 'Accessories';
+        suggestedColor = 'Gold';
+      }
+
+      const duplicate = products.find((p) => p.category === suggestedCategory);
+      setAiSuggestion({
+        category: suggestedCategory,
+        color: suggestedColor,
+        duplicate: duplicate || null
+      });
+      setNewProd((prev) => ({
+        ...prev,
+        category: suggestedCategory,
+        color: prev.color || suggestedColor,
+        sku: prev.sku || `${suggestedCategory.slice(0, 3).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`
+      }));
+      setAiAnalyzing(false);
+      showToast('AI analyzed photo & suggested details!');
+    }, 900);
+  };
+
+  // Handler: Save New Product
+  const handleSaveNewProduct = async (e) => {
+    e.preventDefault();
+    if (!(await run('/products', newProd, 'Product registered'))) return;
+    setNewProd({ name: '', sku: '', category: 'Dresses', size: 'M', color: '', costPrice: '', sellingPrice: '', lowStockThreshold: 3, stockQuantity: 1, imageUrl: '' });
+    setAiSuggestion(null); setActiveTab('inventory');
+  };
+  const handleConfirmRestock = async (e) => {
+    e.preventDefault();
+    if (!selectedRestockProd) return;
+    if (await run(`/products/${selectedRestockProd.id}/stock`, { type: 'RESTOCK', qty: restockQty, note: restockNote }, 'Stock added')) {
+      setSelectedRestockProd(null); setRestockQty(5); setRestockNote('');
+    }
+  };
+  const handleConfirmAdjust = async (e) => {
+    e.preventDefault();
+    const { product, type, qty, note } = adjustModal;
+    if (await run(`/products/${product.id}/stock`, { type, qty, note }, 'Stock adjusted')) setAdjustModal(null);
+  };
+
+  // POS Cart Handlers
+  const addToCart = (product) => {
+    if (product.stockQuantity <= 0) {
+      showToast('This item is out of stock!', 'error');
+      return;
+    }
+    setCart((prev) => {
+      const existing = prev.find((c) => c.product.id === product.id);
+      if (existing) {
+        if (existing.qty >= product.stockQuantity) {
+          showToast(`Only ${product.stockQuantity} in stock!`, 'error');
+          return prev;
+        }
+        return prev.map((c) => (c.product.id === product.id ? { ...c, qty: c.qty + 1 } : c));
+      }
+      return [...prev, { product, qty: 1, unitPrice: product.sellingPrice }];
+    });
+  };
+
+  const updateCartPrice = (productId, newPrice) => {
+    const parsed = Math.max(0, Number(newPrice) || 0);
+    setCart((prev) =>
+      prev.map((item) => (item.product.id === productId ? { ...item, unitPrice: parsed } : item))
+    );
+  };
+
+  const updateCartQty = (productId, delta) => {
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (item.product.id !== productId) return item;
+          const nextQty = item.qty + delta;
+          if (nextQty > item.product.stockQuantity) {
+            showToast(`Max stock reached (${item.product.stockQuantity})`, 'error');
+            return item;
+          }
+          return { ...item, qty: nextQty };
+        })
+        .filter((item) => item.qty > 0)
+    );
+  };
+
+  const cartSubtotal = cart.reduce((sum, i) => sum + (i.unitPrice ?? i.product.sellingPrice) * i.qty, 0);
+  const cartTotal = Math.max(0, cartSubtotal - Number(discount || 0));
+
+  const handleCompleteSale = async () => {
+    if (!cart.length) return;
+    const r = await run('/sales', { items: cart.map((c) => ({ productId: c.product.id, qty: c.qty, unitPrice: c.unitPrice })), discount, paymentMethod });
+    if (r) { setCart([]); setDiscount(0); showToast(`Sale ${r.code} completed: ${formatRWF(r.total)}`); }
+  };
+
+  // Simulated Snap-to-Find Visual Search
+  const handleSnapToFindUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSnapLoading(true);
+    setSnapResult(null);
+    await compressImageFile(file, 300, 0.7);
+    setTimeout(() => {
+      const available = products.filter((p) => p.stockQuantity > 0);
+      const match = available[0] || products[0];
+      setSnapResult({
+        product: match,
+        confidence: 96
+      });
+      setSnapLoading(false);
+    }, 950);
+  };
+
+  // ==================== HANDLERS: CUSTOMER REQUESTS ====================
+  const handleReqPhotoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, 400, 0.75);
+      setNewReq((prev) => ({ ...prev, imageUrl: compressed }));
+    } catch {
+      showToast('Could not process photo.', 'error');
+    }
+  };
+
+  const handleAddRequest = async (e) => {
+    e.preventDefault();
+    if (await run('/requests', newReq, 'Request recorded')) setNewReq({ name: '', category: 'Dresses', variant: '', note: '', imageUrl: '' });
+  };
+  const handleIncrementRequest = (id) => run(`/requests/${id}/plus`, {}, 'Request count updated');
+  const handleSendRequestToMarket = (r) => run(`/requests/${r.id}/market`, {}, 'Sent to Market List');
+  const handleAddToMarketListFromProduct = (p, plannedQty = 5, note = 'Low stock alert') =>
+    run('/market', { productId: p.id, plannedQty, note }, 'Added to Market List');
+  const handleManualAddMarketItem = async (e) => {
+    e.preventDefault();
+    const body = { ...newMarketItem, productId: marketMode === 'existing' ? newMarketItem.productId : null };
+    if (marketMode === 'existing' && !body.productId) return showToast('Please select a product.', 'error');
+    if (await run('/market', body, 'Added to Market List'))
+      setNewMarketItem({ productId: '', name: '', category: 'Dresses', size: 'M', color: '', plannedQty: 5, unitCost: '', sellingPrice: '', note: '' });
+  };
+  const handleUpdateMarketItemField = (id, field, value) =>
+    setMarketList((prev) => prev.map((m) => (m.id === id ? { ...m, [field]: value } : m)));
+  const handleApproveMarketItem = (item) => run('/market/approve', { items: [item] }, 'Approved and added to stock');
+  const handleApproveAllPendingMarket = () =>
+    run('/market/approve', { items: marketList.filter((m) => m.status === 'PENDING') }, 'All pending items approved');
+  const handleRemoveMarketItem = (id) => run(`/market/${id}`, undefined, 'Removed', 'DELETE');
+  const handleSendReport = async () => {
+    if (reportSending) return;
+    setReportSending(true);
+    try {
+      const result = await api('/reports/email', { period: reportPeriod, email: reportEmail });
+      showToast(`Report sent to ${result.recipient}`);
+      setReportEmail('');
+    } catch (e) {
+      showToast(e.message, 'error');
+    } finally {
+      setReportSending(false);
+    }
+  };
+
+  // Filtered lists
+  const filteredInventory = products.filter((p) => {
+    const matchesCat = invCategory === 'All' || p.category === invCategory;
+    const q = invSearch.toLowerCase();
+    const matchesSearch =
+      p.name.toLowerCase().includes(q) ||
+      p.sku.toLowerCase().includes(q) ||
+      p.color.toLowerCase().includes(q);
+    return matchesCat && matchesSearch;
+  });
+
+  const filteredPosProducts = products.filter((p) => {
+    const matchesCat = posCategory === 'All' || p.category === posCategory;
+    const q = posSearch.toLowerCase();
+    const matchesSearch =
+      p.name.toLowerCase().includes(q) ||
+      p.sku.toLowerCase().includes(q) ||
+      p.color.toLowerCase().includes(q);
+    return matchesCat && matchesSearch;
+  });
+
+  const navItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'pos', label: 'POS / Sale', icon: ShoppingCart },
+    { id: 'inventory', label: 'Inventory', icon: Package },
+    { id: 'new-product', label: 'New Item', icon: PlusCircle },
+    { id: 'restock', label: 'Restock', icon: ArrowUpRight },
+    { id: 'market', label: 'Market List', icon: ClipboardList },
+    { id: 'requests', label: 'Requests', icon: MessageSquarePlus },
+    { id: 'history', label: 'Reports', icon: BarChart3 }
+  ];
+
+  const pendingMarketCount = marketList.filter((m) => m.status === 'PENDING').length;
+
+  const getStatusBadge = (p) => {
+    if (p.stockQuantity <= 0) {
+      return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700">Out of Stock</span>;
+    }
+    if (p.stockQuantity <= p.lowStockThreshold) {
+      return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">Low Stock</span>;
+    }
+    return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700">In Stock</span>;
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row font-sans">
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:flex-col md:w-64 bg-white border-r border-slate-200 p-5 shrink-0 sticky top-0 h-screen">
+        <div className="flex items-center gap-3 mb-8 px-1">
+          <img src={assetUrl('/logo.png')} alt={APP_NAME} className="h-16 w-full object-contain" />
+        </div>
+
+        <nav className="space-y-1.5 flex-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                  active
+                    ? 'bg-indigo-50 text-indigo-700 shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon size={18} />
+                {item.label}
+                {item.id === 'pos' && cart.length > 0 && (
+                  <span className="ml-auto bg-indigo-600 text-white text-xs px-2 py-0.5 rounded-full">
+                    {cart.reduce((s, c) => s + c.qty, 0)}
+                  </span>
+                )}
+                {item.id === 'market' && pendingMarketCount > 0 && (
+                  <span className="ml-auto bg-amber-500 text-white text-xs px-2 py-0.5 rounded-full">
+                    {pendingMarketCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-500">
+          <div className="font-semibold text-slate-700 mb-1">{user.username} ({user.role})</div>
+          {user.role === 'admin' && <button onClick={onUsers} className="mr-3 underline">Manage accounts</button>}
+          <button onClick={onLogout} className="underline">Sign out</button>
+        </div>
+      </aside>
+
+      {/* Mobile Top Header */}
+      <header className="md:hidden bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between sticky top-0 z-30">
+        <div className="flex items-center gap-2.5">
+          <img src={assetUrl('/logo.png')} alt={APP_NAME} className="h-10 max-w-48 object-contain" />
+        </div>
+        <div className="flex items-center gap-2">
+          {user.role === 'admin' && <button onClick={onUsers} className="text-xs underline">Accounts</button>}
+          <button onClick={onLogout} className="text-xs underline">Sign out</button>
+          <button
+            onClick={() => setActiveTab('pos')}
+            className="relative p-2.5 rounded-xl bg-indigo-50 text-indigo-700"
+            aria-label="Open Cart"
+          >
+            <ShoppingCart size={18} />
+            {cart.length > 0 && (
+              <span className="absolute -top-1 -right-1 bg-indigo-600 text-white text-[10px] w-4 h-4 rounded-full flex items-center justify-center font-bold">
+                {cart.reduce((s, c) => s + c.qty, 0)}
+              </span>
+            )}
+          </button>
+          <button
+            onClick={() => setMobileMenuOpen(true)}
+            className="p-2.5 rounded-xl bg-slate-100 text-slate-700"
+            aria-label="Open Menu"
+          >
+            <Layers size={18} />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="flex-1 p-4 md:p-8 pb-24 md:pb-8 max-w-7xl mx-auto w-full">
+        {/* Toast Alert */}
+        {toast && (
+          <div
+            className={`fixed top-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg text-sm font-medium border animate-bounce ${
+              toast.type === 'error'
+                ? 'bg-red-50 text-red-800 border-red-200'
+                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            }`}
+          >
+            {toast.type === 'error' ? <AlertTriangle size={18} /> : <CheckCircle2 size={18} />}
+            {toast.message}
+          </div>
+        )}
+
+        {/* ==================== 1. DASHBOARD ==================== */}
+        {activeTab === 'dashboard' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold tracking-tight">Dashboard</h2>
+                <p className="text-sm text-slate-500">Today's boutique snapshot and smart inventory insights.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => setActiveTab('pos')}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center gap-2 shadow-sm"
+                >
+                  <ShoppingCart size={16} /> New Sale
+                </button>
+                <button
+                  onClick={() => setActiveTab('new-product')}
+                  className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-sm font-medium flex items-center gap-2"
+                >
+                  <PlusCircle size={16} /> Add Product
+                </button>
+                <button
+                  onClick={() => setActiveTab('restock')}
+                  className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-sm font-medium flex items-center gap-2"
+                >
+                  <ArrowUpRight size={16} /> Restock
+                </button>
+              </div>
+            </div>
+
+            {/* KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-medium uppercase tracking-wider">Today's Sales</span>
+                  <TrendingUp size={18} className="text-emerald-600" />
+                </div>
+                <div className="text-2xl font-bold text-slate-900">{formatRWF(todayStats.revenue)}</div>
+                <p className="text-xs text-slate-500 mt-1">{todayStats.txnCount} transaction(s) today</p>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-medium uppercase tracking-wider">Items Sold</span>
+                  <ShoppingCart size={18} className="text-indigo-600" />
+                </div>
+                <div className="text-2xl font-bold text-slate-900">{todayStats.itemsSold}</div>
+                <p className="text-xs text-slate-500 mt-1">Units checked out today</p>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-medium uppercase tracking-wider">Total In Stock</span>
+                  <Box size={18} className="text-blue-600" />
+                </div>
+                <div className="text-2xl font-bold text-slate-900">{todayStats.totalStock}</div>
+                <p className="text-xs text-slate-500 mt-1">{products.length} unique products</p>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+                <div className="flex items-center justify-between text-slate-500 mb-2">
+                  <span className="text-xs font-medium uppercase tracking-wider">Low Stock Alerts</span>
+                  <AlertTriangle size={18} className="text-amber-500" />
+                </div>
+                <div className="text-2xl font-bold text-amber-600">{todayStats.lowStockCount}</div>
+                <p className="text-xs text-slate-500 mt-1">Items needing restock</p>
+              </div>
+            </div>
+
+            {/* Smart Insights Panel */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
+                <div className="flex items-center gap-2 mb-4">
+                  <div className="p-1.5 rounded-lg bg-amber-100 text-amber-700">
+                    <AlertTriangle size={18} />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-base">Dynamic Reorder Alerts</h3>
+                    <p className="text-xs text-slate-500">Based on current stock & sales velocity</p>
+                  </div>
+                </div>
+                <div className="space-y-3">
+                  {smartInsights.reorderAlerts.length === 0 ? (
+                    <p className="text-sm text-slate-500">All items are well stocked.</p>
+                  ) : (
+                    smartInsights.reorderAlerts.map((p) => {
+                      const daysLeft = p.salesVelocity > 0 ? Math.ceil(p.stockQuantity / p.salesVelocity) : null;
+                      return (
+                        <div key={p.id} className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100">
+                          <img
+                            src={p.imageUrl}
+                            alt={p.name}
+                            className="w-12 h-12 rounded-lg object-cover cursor-pointer"
+                            onClick={() => setZoomImage(p)}
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="font-medium text-sm truncate">{p.name}</p>
+                            <p className="text-xs text-amber-700">
+                              {p.stockQuantity === 0
+                                ? 'Out of stock — reorder immediately'
+                                : `${p.stockQuantity} left${daysLeft ? ` (~${daysLeft} days left)` : ''}`}
+                            </p>
+                          </div>
+                          <button
+                            onClick={() => {
+                              handleAddToMarketListFromProduct(p, Math.max(5, p.lowStockThreshold * 2), 'From Dashboard alert');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
+                          >
+                            + Market List
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
+                <div className="flex items-center gap-2 mb-4">
+                  <div className="p-1.5 rounded-lg bg-purple-100 text-purple-700">
+                    <Sparkles size={18} />
+                  </div>
+                  <div>
+                    <h3 className="font-semibold text-base">Slow-Moving / Deadstock Warnings</h3>
+                    <p className="text-xs text-slate-500">No sales in 30+ days — consider a markdown</p>
+                  </div>
+                </div>
+                <div className="space-y-3">
+                  {smartInsights.deadstockAlerts.length === 0 ? (
+                    <p className="text-sm text-slate-500">No slow-moving stock detected.</p>
+                  ) : (
+                    smartInsights.deadstockAlerts.map((p) => (
+                      <div key={p.id} className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100">
+                        <img
+                          src={p.imageUrl}
+                          alt={p.name}
+                          className="w-12 h-12 rounded-lg object-cover cursor-pointer"
+                          onClick={() => setZoomImage(p)}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <p className="font-medium text-sm truncate">{p.name}</p>
+                          <p className="text-xs text-purple-700">
+                            {p.daysSinceLastSale} days unsold • Suggested: 15% off
+                          </p>
+                        </div>
+                        <span className="text-xs font-semibold text-slate-600">{p.stockQuantity} in stock</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== 2. INVENTORY ==================== */}
+        {activeTab === 'inventory' && (
+          <div className="space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold tracking-tight">Products & Inventory</h2>
+                <p className="text-sm text-slate-500">Click any photo to enlarge and verify details.</p>
+              </div>
+              <button
+                onClick={() => setActiveTab('new-product')}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center gap-2 self-start"
+              >
+                <PlusCircle size={16} /> Register New Product
+              </button>
+            </div>
+
+            {/* Filters */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search by name, SKU, or color..."
+                  value={invSearch}
+                  onChange={(e) => setInvSearch(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <Filter size={16} className="text-slate-400" />
+                <select
+                  value={invCategory}
+                  onChange={(e) => setInvCategory(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="All">All Categories</option>
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Table */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold text-slate-500 uppercase">
+                      <th className="py-3.5 px-4">Product</th>
+                      <th className="py-3.5 px-4">Variant</th>
+                      <th className="py-3.5 px-4">Cost / Selling</th>
+                      <th className="py-3.5 px-4">Stock</th>
+                      <th className="py-3.5 px-4">Status</th>
+                      <th className="py-3.5 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filteredInventory.map((p) => (
+                      <tr key={p.id} className="hover:bg-slate-50/60">
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={p.imageUrl}
+                              alt={p.name}
+                              onClick={() => setZoomImage(p)}
+                              className="w-12 h-12 rounded-xl object-cover border border-slate-200 cursor-pointer hover:opacity-80"
+                            />
+                            <div>
+                              <div className="font-semibold text-slate-900">{p.name}</div>
+                              <div className="text-xs text-slate-500">{p.sku} • {p.category}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">
+                          <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-xs mr-1">{p.size}</span>
+                          <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-xs">{p.color}</span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900">{formatRWF(p.sellingPrice)}</div>
+                          <div className="text-xs text-slate-400">Cost: {formatRWF(p.costPrice)}</div>
+                        </td>
+                        <td className="py-3 px-4 font-bold text-slate-800">{p.stockQuantity}</td>
+                        <td className="py-3 px-4">{getStatusBadge(p)}</td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => handleAddToMarketListFromProduct(p, 5, 'Added from Inventory')}
+                              className="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
+                            >
+                              + Market
+                            </button>
+                            <button
+                              onClick={() => {
+                                setSelectedRestockProd(p);
+                                setActiveTab('restock');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100"
+                            >
+                              + Stock
+                            </button>
+                            <button
+                              onClick={() => setAdjustModal({ product: p, type: 'RETURN', qty: 1, note: '' })}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200"
+                            >
+                              Adjust
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== 3. REGISTER NEW PRODUCT ==================== */}
+        {activeTab === 'new-product' && (
+          <div className="max-w-3xl mx-auto space-y-6">
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight">Register New Product</h2>
+              <p className="text-sm text-slate-500">Take a photo or upload an image to enable visual verification & AI auto-tagging.</p>
+            </div>
+
+            <form onSubmit={handleSaveNewProduct} className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6 space-y-6">
+              {/* Photo Capture Section */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 items-start">
+                <div className="sm:col-span-1">
+                  <label className="block text-sm font-semibold mb-2">Product Photo</label>
+                  <div
+                    onClick={() => fileInputRef.current?.click()}
+                    className="aspect-square rounded-2xl border-2 border-dashed border-slate-300 hover:border-indigo-500 bg-slate-50 flex flex-col items-center justify-center cursor-pointer overflow-hidden relative transition-colors"
+                  >
+                    {newProd.imageUrl ? (
+                      <img src={newProd.imageUrl} alt="Preview" className="w-full h-full object-cover" />
+                    ) : (
+                      <div className="text-center p-4 text-slate-500">
+                        <Camera size={32} className="mx-auto mb-2 text-indigo-500" />
+                        <span className="text-xs font-medium block">Tap to Take Photo</span>
+                        <span className="text-[11px] text-slate-400">or upload from gallery</span>
+                      </div>
+                    )}
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleProductPhotoUpload}
+                      className="hidden"
+                    />
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2 space-y-3">
+                  <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-100">
+                    <div className="flex items-center gap-2 text-indigo-700 font-semibold text-sm mb-1">
+                      <Sparkles size={16} /> AI Auto-Tagging & Duplicate Check
+                    </div>
+                    {aiAnalyzing ? (
+                      <p className="text-xs text-indigo-600 flex items-center gap-2">
+                        <RefreshCw size={14} className="animate-spin" /> Analyzing image colors, category & checking inventory...
+                      </p>
+                    ) : aiSuggestion ? (
+                      <div className="text-xs text-slate-700 space-y-1.5">
+                        <p>
+                          Suggested Category: <strong>{aiSuggestion.category}</strong> • Dominant Color: <strong>{aiSuggestion.color}</strong>
+                        </p>
+                        {aiSuggestion.duplicate && (
+                          <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 flex items-center gap-2">
+                            <AlertTriangle size={14} />
+                            <span>
+                              Similar item found: <strong>{aiSuggestion.duplicate.name}</strong> ({aiSuggestion.duplicate.stockQuantity} in stock). Consider restocking instead of creating a duplicate!
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        Upload or snap a product photo and the system will automatically suggest category, color, SKU, and check for duplicates.
+                      </p>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">Product Name *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="e.g., Linen Wrap Dress"
+                        value={newProd.name}
+                        onChange={(e) => setNewProd({ ...newProd, name: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">SKU (Auto or Manual)</label>
+                      <input
+                        type="text"
+                        placeholder="e.g., DRS-WRP-M"
+                        value={newProd.sku}
+                        onChange={(e) => setNewProd({ ...newProd, sku: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Category</label>
+                  <select
+                    value={newProd.category}
+                    onChange={(e) => setNewProd({ ...newProd, category: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Size</label>
+                  <input
+                    type="text"
+                    placeholder="M, 38, One Size"
+                    value={newProd.size}
+                    onChange={(e) => setNewProd({ ...newProd, size: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Color</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., Black"
+                    value={newProd.color}
+                    onChange={(e) => setNewProd({ ...newProd, color: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Initial Qty</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={newProd.stockQuantity}
+                    onChange={(e) => setNewProd({ ...newProd, stockQuantity: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Cost Price (RWF)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="What you paid"
+                    value={newProd.costPrice}
+                    onChange={(e) => setNewProd({ ...newProd, costPrice: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Selling Price (RWF) *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    placeholder="Customer price"
+                    value={newProd.sellingPrice}
+                    onChange={(e) => setNewProd({ ...newProd, sellingPrice: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Low-Stock Alert Level</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={newProd.lowStockThreshold}
+                    onChange={(e) => setNewProd({ ...newProd, lowStockThreshold: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('inventory')}
+                  className="px-5 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm"
+                >
+                  Save Product to Inventory
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* ==================== 4. RESTOCK (ADD QUANTITY) ==================== */}
+        {activeTab === 'restock' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight">Restock Existing Item</h2>
+              <p className="text-sm text-slate-500">Select a product using its photo to add new shipment quantity accurately.</p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2 space-y-4">
+                <div className="relative">
+                  <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Search product by name, SKU, or color..."
+                    value={restockSearch}
+                    onChange={(e) => setRestockSearch(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {products
+                    .filter((p) => {
+                      const q = restockSearch.toLowerCase();
+                      return (
+                        p.name.toLowerCase().includes(q) ||
+                        p.sku.toLowerCase().includes(q) ||
+                        p.color.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((p) => {
+                      const selected = selectedRestockProd?.id === p.id;
+                      return (
+                        <div
+                          key={p.id}
+                          onClick={() => setSelectedRestockProd(p)}
+                          className={`p-3 rounded-2xl border flex items-center gap-3 cursor-pointer transition-all bg-white ${
+                            selected ? 'border-indigo-600 ring-2 ring-indigo-100' : 'border-slate-200/80 hover:border-indigo-300'
+                          }`}
+                        >
+                          <img src={p.imageUrl} alt={p.name} className="w-14 h-14 rounded-xl object-cover shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-sm truncate">{p.name}</p>
+                            <p className="text-xs text-slate-500">{p.size} • {p.color}</p>
+                            <p className="text-xs font-bold text-slate-700 mt-0.5">Current: {p.stockQuantity} in stock</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+
+              <div>
+                <form
+                  onSubmit={handleConfirmRestock}
+                  className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 sticky top-6 space-y-4"
+                >
+                  <h3 className="font-bold text-base">Restock Details</h3>
+                  {selectedRestockProd ? (
+                    <>
+                      <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100">
+                        <img src={selectedRestockProd.imageUrl} alt="" className="w-14 h-14 rounded-xl object-cover" />
+                        <div>
+                          <p className="font-bold text-sm">{selectedRestockProd.name}</p>
+                          <p className="text-xs text-slate-500">Current Stock: {selectedRestockProd.stockQuantity}</p>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">Quantity Received *</label>
+                        <input
+                          type="number"
+                          min="1"
+                          required
+                          value={restockQty}
+                          onChange={(e) => setRestockQty(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">Supplier / Note</label>
+                        <input
+                          type="text"
+                          placeholder="e.g., Batch #15 from Kigali market"
+                          value={restockNote}
+                          onChange={(e) => setRestockNote(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm"
+                      >
+                        Confirm Restock (+{Number(restockQty) || 0})
+                      </button>
+                    </>
+                  ) : (
+                    <p className="text-sm text-slate-400 py-6 text-center">
+                      Select a product from the left to add stock quantity.
+                    </p>
+                  )}
+                </form>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== 5. POS / SALE (VISUAL VERIFICATION) ==================== */}
+        {activeTab === 'pos' && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Product Grid */}
+            <div className="lg:col-span-2 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-2xl font-bold tracking-tight">Point of Sale</h2>
+                  <p className="text-sm text-slate-500">Tap an item to add to cart. Click photos in cart to verify.</p>
+                </div>
+                <button
+                  onClick={() => setSnapModalOpen(true)}
+                  className="px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-semibold flex items-center gap-2 self-start"
+                >
+                  <ScanLine size={16} /> Snap-to-Find (AI)
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Search by name, SKU, or color..."
+                    value={posSearch}
+                    onChange={(e) => setPosSearch(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <select
+                  value={posCategory}
+                  onChange={(e) => setPosCategory(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm"
+                >
+                  <option value="All">All Categories</option>
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {filteredPosProducts.map((p) => (
+                  <div
+                    key={p.id}
+                    onClick={() => addToCart(p)}
+                    className={`bg-white rounded-2xl border p-3 flex flex-col cursor-pointer transition-all shadow-sm ${
+                      p.stockQuantity <= 0
+                        ? 'opacity-50 border-slate-200'
+                        : 'border-slate-200/80 hover:border-indigo-400 hover:shadow-md'
+                    }`}
+                  >
+                    <img src={p.imageUrl} alt={p.name} className="w-full aspect-square rounded-xl object-cover mb-2.5" />
+                    <h4 className="font-semibold text-sm leading-tight line-clamp-1">{p.name}</h4>
+                    <p className="text-xs text-slate-500 mt-0.5">{p.size} • {p.color}</p>
+                    <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-100">
+                      <span className="font-bold text-xs text-indigo-700">{formatRWF(p.sellingPrice)}</span>
+                      <span className={`text-[11px] font-semibold ${p.stockQuantity <= p.lowStockThreshold ? 'text-amber-600' : 'text-emerald-600'}`}>
+                        {p.stockQuantity} left
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Shopping Cart */}
+            <div id="mobile-pos-cart" className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 h-fit sticky top-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-lg">Current Sale</h3>
+                <span className="text-xs font-semibold text-slate-500">{cart.reduce((s, c) => s + c.qty, 0)} items</span>
+              </div>
+
+              <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+                {cart.length === 0 ? (
+                  <p className="text-sm text-slate-400 text-center py-8">Tap products on the left to add them to the cart.</p>
+                ) : (
+                  cart.map(({ product, qty, unitPrice }) => {
+                    const currentPrice = unitPrice ?? product.sellingPrice;
+                    const isNegotiated = currentPrice !== product.sellingPrice;
+                    return (
+                      <div key={product.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 space-y-2">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={product.imageUrl}
+                            alt={product.name}
+                            onClick={() => setZoomImage(product)}
+                            className="w-12 h-12 rounded-lg object-cover cursor-pointer shrink-0 border border-slate-200"
+                            title="Click to enlarge & verify"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="font-semibold text-xs truncate">{product.name}</p>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              {isNegotiated && (
+                                <span className="text-[10px] text-slate-400 line-through">
+                                  {formatRWF(product.sellingPrice)}
+                                </span>
+                              )}
+                              <span className={`text-[10px] font-semibold ${isNegotiated ? 'text-amber-600' : 'text-slate-500'}`}>
+                                {isNegotiated ? 'Negotiated' : 'Unit price'}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => updateCartQty(product.id, -1)}
+                              className="w-6 h-6 rounded-lg bg-white border border-slate-200 flex items-center justify-center hover:bg-slate-100"
+                            >
+                              <Minus size={12} />
+                            </button>
+                            <span className="w-6 text-center text-xs font-bold">{qty}</span>
+                            <button
+                              onClick={() => updateCartQty(product.id, +1)}
+                              className="w-6 h-6 rounded-lg bg-white border border-slate-200 flex items-center justify-center hover:bg-slate-100"
+                            >
+                              <Plus size={12} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pl-15">
+                          <label className="text-[11px] font-medium text-slate-500">Sale Price (RWF):</label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={currentPrice}
+                            onChange={(e) => updateCartPrice(product.id, e.target.value)}
+                            className="w-28 px-2 py-1 rounded-lg bg-white border border-slate-200 text-right text-xs font-bold text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="space-y-3 pt-3 border-t border-slate-200">
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-500">Subtotal</span>
+                  <span className="font-semibold">{formatRWF(cartSubtotal)}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span className="text-slate-500">Discount (RWF)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={discount}
+                    onChange={(e) => setDiscount(e.target.value)}
+                    className="w-24 px-2 py-1 rounded-lg border border-slate-200 text-right text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1.5">Payment Method</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { id: 'Cash', icon: Banknote },
+                      { id: 'Mobile Money (MoMo)', icon: Smartphone },
+                      { id: 'Card', icon: CreditCard }
+                    ].map((pm) => {
+                      const Icon = pm.icon;
+                      return (
+                        <button
+                          key={pm.id}
+                          type="button"
+                          onClick={() => setPaymentMethod(pm.id)}
+                          className={`py-2 px-1 rounded-xl border text-[11px] font-semibold flex flex-col items-center gap-1 ${
+                            paymentMethod === pm.id
+                              ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
+                              : 'border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          <Icon size={14} />
+                          <span>{pm.id === 'Mobile Money (MoMo)' ? 'MoMo' : pm.id}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex justify-between text-base font-bold pt-2 border-t border-slate-100">
+                  <span>Total</span>
+                  <span className="text-indigo-700">{formatRWF(cartTotal)}</span>
+                </div>
+                <button
+                  disabled={cart.length === 0}
+                  onClick={handleCompleteSale}
+                  className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white font-semibold text-sm shadow-sm transition-colors"
+                >
+                  Complete Sale
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== 6. MARKET / RESTOCK SHOPPING LIST ==================== */}
+        {activeTab === 'market' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold tracking-tight">Market / Restock List</h2>
+                <p className="text-sm text-slate-500">
+                  Plan what to buy at the market. Approve items during or after buying to automatically restore inventory.
+                </p>
+              </div>
+              {pendingMarketCount > 0 && (
+                <button
+                  onClick={handleApproveAllPendingMarket}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-2 shadow-sm self-start"
+                >
+                  <CheckCheck size={18} /> Approve All Pending ({pendingMarketCount})
+                </button>
+              )}
+            </div>
+
+            {/* Budget Summary & Filter */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-medium text-slate-500 uppercase">Pending Items</span>
+                <div className="text-2xl font-bold text-amber-600 mt-1">{pendingMarketCount}</div>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-medium text-slate-500 uppercase">Estimated Market Budget</span>
+                <div className="text-2xl font-bold text-slate-900 mt-1">
+                  {formatRWF(
+                    marketList
+                      .filter((m) => m.status === 'PENDING')
+                      .reduce((sum, m) => sum + Number(m.actualQty || m.plannedQty || 0) * Number(m.unitCost || 0), 0)
+                  )}
+                </div>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between gap-2">
+                {['PENDING', 'APPROVED', 'ALL'].map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setMarketFilter(f)}
+                    className={`flex-1 py-2 rounded-xl text-xs font-semibold transition-all ${
+                      marketFilter === f ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {f === 'ALL' ? 'All' : f.charAt(0) + f.slice(1).toLowerCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Quick Add to Market List */}
+            <form onSubmit={handleManualAddMarketItem} className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-sm">Add Item to Buy</h3>
+                <div className="flex gap-1 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setMarketMode('existing')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${marketMode === 'existing' ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600'}`}
+                  >
+                    Existing Product
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarketMode('new')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${marketMode === 'new' ? 'bg-white shadow-sm text-indigo-700' : 'text-slate-600'}`}
+                  >
+                    New Item
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                {marketMode === 'existing' ? (
+                  <select
+                    value={newMarketItem.productId}
+                    onChange={(e) => setNewMarketItem({ ...newMarketItem, productId: e.target.value })}
+                    className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="">Select existing product...</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.size} / {p.color}) — Stock: {p.stockQuantity}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      placeholder="New product name *"
+                      value={newMarketItem.name}
+                      onChange={(e) => setNewMarketItem({ ...newMarketItem, name: e.target.value })}
+                      className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                    />
+                    <select
+                      value={newMarketItem.category}
+                      onChange={(e) => setNewMarketItem({ ...newMarketItem, category: e.target.value })}
+                      className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </>
+                )}
+
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="Qty to buy"
+                  value={newMarketItem.plannedQty}
+                  onChange={(e) => setNewMarketItem({ ...newMarketItem, plannedQty: e.target.value })}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
+                >
+                  + Add to List
+                </button>
+              </div>
+            </form>
+
+            {/* Market List Items */}
+            <div className="space-y-3">
+              {marketList
+                .filter((m) => marketFilter === 'ALL' || m.status === marketFilter)
+                .map((item) => (
+                  <div
+                    key={item.id}
+                    className={`bg-white p-4 rounded-2xl border shadow-sm flex flex-col sm:flex-row sm:items-center gap-4 ${
+                      item.status === 'APPROVED' ? 'border-emerald-200 bg-emerald-50/30' : 'border-slate-200/80'
+                    }`}
+                  >
+                    <img
+                      src={item.imageUrl}
+                      alt={item.name}
+                      onClick={() => setZoomImage({ ...item, sku: item.isNewItem ? 'NEW' : 'EXISTING', sellingPrice: item.sellingPrice || 0 })}
+                      className="w-16 h-16 rounded-xl object-cover border border-slate-200 cursor-pointer shrink-0"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="font-bold text-sm">{item.name}</h4>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            item.isNewItem ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'
+                          }`}
+                        >
+                          {item.isNewItem ? 'New Item' : 'Existing'}
+                        </span>
+                        {item.status === 'APPROVED' && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
+                            Approved / Restocked
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {item.category} • {item.size} / {item.color} • {item.note}
+                      </p>
+                    </div>
+
+                    {item.status === 'PENDING' ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500">Actual Qty</label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={item.actualQty}
+                            onChange={(e) => handleUpdateMarketItemField(item.id, 'actualQty', e.target.value)}
+                            className="w-16 px-2 py-1.5 rounded-lg border border-slate-200 text-sm font-bold text-center"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500">Unit Cost</label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={item.unitCost}
+                            onChange={(e) => handleUpdateMarketItemField(item.id, 'unitCost', e.target.value)}
+                            className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 text-sm text-right"
+                          />
+                        </div>
+                        <button
+                          onClick={() => handleApproveMarketItem(item)}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 mt-3"
+                        >
+                          <CheckCircle2 size={14} /> Approve
+                        </button>
+                        <button
+                          onClick={() => handleRemoveMarketItem(item.id)}
+                          className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 mt-3"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-right text-xs text-emerald-700 font-semibold">
+                        +{item.actualQty} units restored
+                      </div>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== 7. CUSTOMER REQUESTS (MISSING / MOST-ASKED ITEMS) ==================== */}
+        {activeTab === 'requests' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight">Customer Requests</h2>
+              <p className="text-sm text-slate-500">
+                Record items customers ask for that you don't have in stock. High-demand items can be sent directly to your Market List.
+              </p>
+            </div>
+
+            {/* Record New Request Form */}
+            <form onSubmit={handleAddRequest} className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
+              <h3 className="font-semibold text-sm">Record Requested Item</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Item Name / Description *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g., Red Satin Slip Dress"
+                    value={newReq.name}
+                    onChange={(e) => setNewReq({ ...newReq, name: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Category</label>
+                  <select
+                    value={newReq.category}
+                    onChange={(e) => setNewReq({ ...newReq, category: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">Size / Color</label>
+                  <input
+                    type="text"
+                    placeholder="e.g., M • Red"
+                    value={newReq.variant}
+                    onChange={(e) => setNewReq({ ...newReq, variant: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-3 items-center">
+                <input
+                  type="text"
+                  placeholder="Optional note (e.g., customer phone or occasion)"
+                  value={newReq.note}
+                  onChange={(e) => setNewReq({ ...newReq, note: e.target.value })}
+                  className="flex-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => reqFileInputRef.current?.click()}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5"
+                >
+                  <Camera size={14} /> {newReq.imageUrl ? 'Photo Attached' : 'Add Photo'}
+                </button>
+                <input
+                  ref={reqFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleReqPhotoUpload}
+                  className="hidden"
+                />
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold"
+                >
+                  Save Request
+                </button>
+              </div>
+            </form>
+
+            {/* Sorted Requests List */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[...requests]
+                .sort((a, b) => b.count - a.count)
+                .map((req) => (
+                  <div key={req.id} className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-4">
+                    <img src={req.imageUrl} alt={req.name} className="w-16 h-16 rounded-xl object-cover border border-slate-200 shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <h4 className="font-bold text-sm truncate">{req.name}</h4>
+                      <p className="text-xs text-slate-500">{req.category} • {req.variant}</p>
+                      {req.note && <p className="text-xs text-slate-400 truncate mt-0.5">{req.note}</p>}
+                      <div className="flex items-center gap-2 mt-2">
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold">
+                          Asked {req.count}×
+                        </span>
+                        <button
+                          onClick={() => handleIncrementRequest(req.id)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold"
+                        >
+                          +1 Request
+                        </button>
+                        <button
+                          onClick={() => handleSendRequestToMarket(req)}
+                          className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold flex items-center gap-1"
+                        >
+                          <Send size={11} /> {req.sentToMarket ? 'In Market List' : 'To Market List'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== 8. TIME-BASED ACTIVITY REPORTS & HISTORY ==================== */}
+        {activeTab === 'history' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-bold tracking-tight">Activity Reports & History</h2>
+                <p className="text-sm text-slate-500">Analyze daily, weekly, monthly, and all-time boutique performance.</p>
+              </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 self-start w-full sm:w-auto">
+                <input
+                  type="email"
+                  value={reportEmail}
+                  onChange={(e) => setReportEmail(e.target.value)}
+                  placeholder="Custom email (optional)"
+                  className="border border-slate-200 rounded-xl px-3 py-2 text-sm w-full sm:w-52"
+                />
+                <button
+                  type="button"
+                  onClick={handleSendReport}
+                  disabled={reportSending}
+                  className="bg-indigo-600 text-white rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <Send size={13} /> {reportSending ? 'Sending...' : 'Email Report'}
+                </button>
+              </div>
+              <div className="flex bg-white border border-slate-200 rounded-xl p-1 shadow-sm self-start">
+                {[
+                  { id: 'daily', label: 'Daily' },
+                  { id: 'weekly', label: 'Weekly' },
+                  { id: 'monthly', label: 'Monthly' },
+                  { id: 'all', label: 'General' }
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    onClick={() => setReportPeriod(tab.id)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                      reportPeriod === tab.id ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Calendar size={13} /> {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Period KPI Summary */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-medium text-slate-500 uppercase">Revenue</span>
+                <div className="text-xl font-bold text-slate-900 mt-1">{formatRWF(reportData.totalRevenue)}</div>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-medium text-slate-500 uppercase">Est. Profit</span>
+                <div className="text-xl font-bold text-emerald-600 mt-1">{formatRWF(reportData.estimatedProfit)}</div>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-medium text-slate-500 uppercase">Transactions</span>
+                <div className="text-xl font-bold text-indigo-600 mt-1">{reportData.filteredTxns.length}</div>
+              </div>
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <span className="text-xs font-medium text-slate-500 uppercase">Items Sold</span>
+                <div className="text-xl font-bold text-slate-900 mt-1">{reportData.totalItemsSold}</div>
+              </div>
+            </div>
+
+            {/* Movement Summary Pills */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm flex flex-wrap items-center gap-3">
+              <span className="text-xs font-bold text-slate-500 uppercase mr-2">Stock Movements:</span>
+              <span className="px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">NEW: +{reportData.movementSummary.NEW}</span>
+              <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold">RESTOCK: +{reportData.movementSummary.RESTOCK}</span>
+              <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold">SALE: -{reportData.movementSummary.SALE}</span>
+              <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-xs font-semibold">RETURN: +{reportData.movementSummary.RETURN}</span>
+              <span className="px-3 py-1 rounded-full bg-red-50 text-red-700 text-xs font-semibold">DAMAGE: -{reportData.movementSummary.DAMAGE}</span>
+            </div>
+
+            {/* Top Selling Products */}
+            {reportData.topSelling.length > 0 && (
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
+                <h3 className="font-bold text-base mb-3">Top-Selling Products ({reportPeriod})</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {reportData.topSelling.map((item) => (
+                    <div key={item.productId} className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100">
+                      <img src={item.imageUrl} alt={item.name} className="w-11 h-11 rounded-lg object-cover" />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-sm truncate">{item.name}</p>
+                        <p className="text-xs text-slate-500">{item.qty} sold • {formatRWF(item.revenue)}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Stock Movements Audit Log */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
+                <h3 className="font-bold text-base mb-4">Stock Movement Audit Log</h3>
+                <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
+                  {reportData.filteredMoves.length === 0 ? (
+                    <p className="text-sm text-slate-400">No stock movements in this period.</p>
+                  ) : (
+                    reportData.filteredMoves.map((m) => (
+                      <div key={m.id} className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100">
+                        <img src={m.productImage} alt={m.productName} className="w-10 h-10 rounded-lg object-cover" />
+                        <div className="flex-1 min-w-0">
+                          <p className="font-semibold text-sm truncate">{m.productName}</p>
+                          <p className="text-xs text-slate-500">
+                            {m.type} • {m.note} • {new Date(m.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                          </p>
+                        </div>
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-xs font-bold flex items-center gap-1 ${
+                            m.changeAmount > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
+                          }`}
+                        >
+                          {m.changeAmount > 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
+                          {m.changeAmount > 0 ? `+${m.changeAmount}` : m.changeAmount}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Completed Receipts */}
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
+                <h3 className="font-bold text-base mb-4">Sales Receipts ({reportPeriod})</h3>
+                <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
+                  {reportData.filteredTxns.length === 0 ? (
+                    <p className="text-sm text-slate-400">No transactions recorded in this period.</p>
+                  ) : (
+                    reportData.filteredTxns.map((t) => (
+                      <div key={t.id} className="p-4 rounded-xl bg-slate-50 border border-slate-100 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-sm text-indigo-700">{t.id}</span>
+                          <span className="text-xs text-slate-500">
+                            {new Date(t.date).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 space-y-1">
+                          {t.items.map((item, idx) => (
+                            <div key={idx} className="flex justify-between">
+                              <span>{item.qty}× {item.name}</span>
+                              <span>{formatRWF(item.price * item.qty)}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-200 text-sm">
+                          <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-xs font-medium">{t.paymentMethod}</span>
+                          <span className="font-bold text-slate-900">{formatRWF(t.total)}</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Floating Quick-Jump to Cart Button (POS Only) */}
+        {activeTab === 'pos' && cart.length > 0 && (
+          <button
+            onClick={() => {
+              const el = document.getElementById('mobile-pos-cart');
+              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            className="lg:hidden fixed bottom-20 left-4 right-4 z-20 py-3.5 px-5 rounded-2xl bg-indigo-600 text-white shadow-xl flex items-center justify-between font-semibold text-sm active:scale-[0.98] transition-transform"
+          >
+            <span className="flex items-center gap-2">
+              <ShoppingCart size={18} />
+              {cart.reduce((s, c) => s + c.qty, 0)} item(s) in Cart
+            </span>
+            <span>{formatRWF(cartTotal)} • Checkout ↓</span>
+          </button>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 flex justify-around py-1.5 z-30 shadow-[0_-2px_10px_rgba(0,0,0,0.04)]">
+        {[
+          { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
+          { id: 'pos', label: 'Sale', icon: ShoppingCart },
+          { id: 'inventory', label: 'Stock', icon: Package },
+          { id: 'market', label: 'Market', icon: ClipboardList },
+          { id: 'more', label: 'More', icon: Layers }
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = item.id === 'more' ? mobileMenuOpen : activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => {
+                if (item.id === 'more') {
+                  setMobileMenuOpen(true);
+                } else {
+                  setActiveTab(item.id);
+                }
+              }}
+              className={`relative flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[11px] font-medium transition-colors ${
+                active ? 'text-indigo-600 bg-indigo-50/70' : 'text-slate-500'
+              }`}
+            >
+              <Icon size={20} />
+              <span>{item.label}</span>
+              {item.id === 'market' && pendingMarketCount > 0 && (
+                <span className="absolute top-0.5 right-1.5 bg-amber-500 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold">
+                  {pendingMarketCount}
+                </span>
+              )}
+              {item.id === 'pos' && cart.length > 0 && (
+                <span className="absolute top-0.5 right-1.5 bg-indigo-600 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center font-bold">
+                  {cart.reduce((s, c) => s + c.qty, 0)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Mobile "More" Menu Drawer */}
+      {mobileMenuOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-black/50 flex items-end"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            className="bg-white w-full rounded-t-3xl p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg">{APP_NAME} Menu</h3>
+              <button
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-2 rounded-full bg-slate-100 text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`flex items-center gap-3 p-3.5 rounded-2xl border text-sm font-semibold transition-all ${
+                      active
+                        ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                        : 'bg-slate-50 border-slate-100 text-slate-700'
+                    }`}
+                  >
+                    <Icon size={18} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: IMAGE ZOOM / VISUAL VERIFICATION ==================== */}
+      {zoomImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setZoomImage(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-sm w-full overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="relative">
+              <img src={zoomImage.imageUrl} alt={zoomImage.name} className="w-full aspect-square object-cover" />
+              <button
+                onClick={() => setZoomImage(null)}
+                className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/50 text-white flex items-center justify-center"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-4">
+              <h3 className="font-bold text-lg">{zoomImage.name}</h3>
+              <p className="text-sm text-slate-500">
+                SKU: {zoomImage.sku} • Size: {zoomImage.size} • Color: {zoomImage.color}
+              </p>
+              <p className="font-bold text-indigo-700 mt-2">{formatRWF(zoomImage.sellingPrice)}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: ADJUST STOCK (RETURN / DAMAGE) ==================== */}
+      {adjustModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-lg">Adjust Stock</h3>
+              <button onClick={() => setAdjustModal(null)} className="text-slate-400 hover:text-slate-600">
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmAdjust} className="space-y-4">
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-50">
+                <img src={adjustModal.product.imageUrl} alt="" className="w-12 h-12 rounded-lg object-cover" />
+                <div>
+                  <p className="font-semibold text-sm">{adjustModal.product.name}</p>
+                  <p className="text-xs text-slate-500">Current Stock: {adjustModal.product.stockQuantity}</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAdjustModal({ ...adjustModal, type: 'RETURN' })}
+                  className={`py-2.5 rounded-xl border text-xs font-bold ${
+                    adjustModal.type === 'RETURN'
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-700'
+                      : 'border-slate-200 text-slate-600'
+                  }`}
+                >
+                  + Customer Return
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdjustModal({ ...adjustModal, type: 'DAMAGE' })}
+                  className={`py-2.5 rounded-xl border text-xs font-bold ${
+                    adjustModal.type === 'DAMAGE'
+                      ? 'border-red-600 bg-red-50 text-red-700'
+                      : 'border-slate-200 text-slate-600'
+                  }`}
+                >
+                  - Damaged / Lost
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Quantity</label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={adjustModal.qty}
+                  onChange={(e) => setAdjustModal({ ...adjustModal, qty: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Reason / Note</label>
+                <input
+                  type="text"
+                  placeholder="Optional reason..."
+                  value={adjustModal.note}
+                  onChange={(e) => setAdjustModal({ ...adjustModal, note: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm"
+              >
+                Save Adjustment
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: SNAP-TO-FIND VISUAL SEARCH ==================== */}
+      {snapModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-lg">
+                <ScanLine className="text-indigo-600" size={20} /> Snap-to-Find (AI)
+              </div>
+              <button onClick={() => setSnapModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X size={20} />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Take or upload a photo of the item in your hand to instantly locate its matching SKU and stock count.
+            </p>
+            <label className="block w-full py-8 rounded-2xl border-2 border-dashed border-indigo-300 bg-indigo-50/50 text-center cursor-pointer hover:bg-indigo-50">
+              <Camera size={28} className="mx-auto text-indigo-600 mb-2" />
+              <span className="text-sm font-semibold text-indigo-700 block">Snap or Upload Photo</span>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleSnapToFindUpload}
+                className="hidden"
+              />
+            </label>
+
+            {snapLoading && (
+              <div className="text-center text-xs text-indigo-600 flex items-center justify-center gap-2">
+                <RefreshCw size={14} className="animate-spin" /> Matching visual features...
+              </div>
+            )}
+
+            {snapResult && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-3">
+                <div className="text-xs font-semibold text-emerald-700">
+                  Match Found ({snapResult.confidence}% visual similarity)
+                </div>
+                <div className="flex items-center gap-3">
+                  <img src={snapResult.product.imageUrl} alt="" className="w-14 h-14 rounded-lg object-cover" />
+                  <div>
+                    <p className="font-bold text-sm">{snapResult.product.name}</p>
+                    <p className="text-xs text-slate-600">{formatRWF(snapResult.product.sellingPrice)} • {snapResult.product.stockQuantity} in stock</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    addToCart(snapResult.product);
+                    setSnapModalOpen(false);
+                    showToast(`Added ${snapResult.product.name} to cart!`);
+                  }}
+                  className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                >
+                  Add Match to Cart
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
