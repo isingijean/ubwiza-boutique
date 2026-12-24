@@ -31,7 +31,9 @@ import {
   MessageSquarePlus,
   CheckCheck,
   Send,
-  Calendar
+  Calendar,
+  Tags,
+  Trash
 } from 'lucide-react';
 
 // Helper: Generate clean SVG data URL placeholders for boutique seed items
@@ -103,12 +105,16 @@ const compressImageFile = (file, maxSize = 600, quality = 0.78) => {
 export default function Boutique({ user, api, onLogout, onUsers }) {
   // Navigation state
   const [activeTab, setActiveTab] = useState('dashboard');
+  const isAdmin = user.role === 'admin';
 
   const [products, setProducts] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [movements, setMovements] = useState([]);
   const [requests, setRequests] = useState([]);
   const [marketList, setMarketList] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const cats = categories.length ? categories.map((c) => c.name) : CATEGORIES;
+  const [newCategory, setNewCategory] = useState('');
   const load = async () => {
     const d = await api('/state').catch((error) => {
       showToast(error.message, 'error');
@@ -120,19 +126,26 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     const movementsData = Array.isArray(d.movements) ? d.movements : [];
     const requestsData = Array.isArray(d.requests) ? d.requests : [];
     const marketListData = Array.isArray(d.marketList) ? d.marketList : [];
+    const categoriesData = Array.isArray(d.categories) ? d.categories : [];
 
     setProducts(productsData.map((p) => ({ ...p, imageUrl: assetUrl(p.imageUrl) })));
     setTransactions(transactionsData.map((t) => ({
       ...t,
       items: Array.isArray(t.items) ? t.items.map((item) => ({ ...item, imageUrl: assetUrl(item.imageUrl) })) : [],
     })));
-    setMovements(movementsData.map((m) => ({
+    setMovements(Array.isArray(d.movements) ? movementsData.map((m) => ({
       ...m,
       productImage: assetUrl(m.productImage),
-    })));
+    })) : []);
     setRequests(requestsData.map((r) => ({ ...r, imageUrl: assetUrl(r.imageUrl) })));
     setMarketList(marketListData.map((m) => ({ ...m, imageUrl: assetUrl(m.imageUrl) })));
+    setCategories(categoriesData);
   };
+  const handleAddCategory = async (e) => {
+    e.preventDefault();
+    if (await run('/categories', { name: newCategory }, 'Category added')) setNewCategory('');
+  };
+  const handleDeleteCategory = (id) => run(`/categories/${id}`, undefined, 'Category removed', 'DELETE');
   useEffect(() => { load().catch((e) => showToast(e.message, 'error')); }, []);
   const busy = useRef(false);
   const run = async (path, body, message, method = 'POST') => {
@@ -528,12 +541,14 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'pos', label: 'POS / Sale', icon: ShoppingCart },
     { id: 'inventory', label: 'Inventory', icon: Package },
-    { id: 'new-product', label: 'New Item', icon: PlusCircle },
-    { id: 'restock', label: 'Restock', icon: ArrowUpRight },
-    { id: 'market', label: 'Market List', icon: ClipboardList },
+    { id: 'new-product', label: 'New Item', icon: PlusCircle, adminOnly: true },
+    { id: 'restock', label: 'Restock', icon: ArrowUpRight, adminOnly: true },
+    { id: 'market', label: 'Market List', icon: ClipboardList, adminOnly: true },
     { id: 'requests', label: 'Requests', icon: MessageSquarePlus },
-    { id: 'history', label: 'Reports', icon: BarChart3 }
+    { id: 'categories', label: 'Categories', icon: Tags, adminOnly: true },
+    { id: 'history', label: 'Reports', icon: BarChart3, adminOnly: true }
   ];
+  const visibleNavItems = navItems.filter((item) => isAdmin || !item.adminOnly);
 
   const pendingMarketCount = marketList.filter((m) => m.status === 'PENDING').length;
 
@@ -556,7 +571,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         </div>
 
         <nav className="space-y-1.5 flex-1">
-          {navItems.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -654,18 +669,22 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                 >
                   <ShoppingCart size={16} /> New Sale
                 </button>
-                <button
-                  onClick={() => setActiveTab('new-product')}
-                  className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-sm font-medium flex items-center gap-2"
-                >
-                  <PlusCircle size={16} /> Add Product
-                </button>
-                <button
-                  onClick={() => setActiveTab('restock')}
-                  className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-sm font-medium flex items-center gap-2"
-                >
-                  <ArrowUpRight size={16} /> Restock
-                </button>
+                {isAdmin && (
+                  <button
+                    onClick={() => setActiveTab('new-product')}
+                    className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-sm font-medium flex items-center gap-2"
+                  >
+                    <PlusCircle size={16} /> Add Product
+                  </button>
+                )}
+                {isAdmin && (
+                  <button
+                    onClick={() => setActiveTab('restock')}
+                    className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-sm font-medium flex items-center gap-2"
+                  >
+                    <ArrowUpRight size={16} /> Restock
+                  </button>
+                )}
               </div>
             </div>
 
@@ -742,14 +761,16 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                                 : `${p.stockQuantity} left${daysLeft ? ` (~${daysLeft} days left)` : ''}`}
                             </p>
                           </div>
-                          <button
-                            onClick={() => {
-                              handleAddToMarketListFromProduct(p, Math.max(5, p.lowStockThreshold * 2), 'From Dashboard alert');
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
-                          >
-                            + Market List
-                          </button>
+                          {isAdmin && (
+                            <button
+                              onClick={() => {
+                                handleAddToMarketListFromProduct(p, Math.max(5, p.lowStockThreshold * 2), 'From Dashboard alert');
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
+                            >
+                              + Market List
+                            </button>
+                          )}
                         </div>
                       );
                     })
@@ -803,12 +824,14 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                 <h2 className="text-2xl font-bold tracking-tight">Products & Inventory</h2>
                 <p className="text-sm text-slate-500">Click any photo to enlarge and verify details.</p>
               </div>
-              <button
-                onClick={() => setActiveTab('new-product')}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center gap-2 self-start"
-              >
-                <PlusCircle size={16} /> Register New Product
-              </button>
+              {isAdmin && (
+                <button
+                  onClick={() => setActiveTab('new-product')}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium flex items-center gap-2 self-start"
+                >
+                  <PlusCircle size={16} /> Register New Product
+                </button>
+              )}
             </div>
 
             {/* Filters */}
@@ -831,7 +854,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                   className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="All">All Categories</option>
-                  {CATEGORIES.map((c) => (
+                  {cats.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
@@ -875,34 +898,38 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                         </td>
                         <td className="py-3 px-4">
                           <div className="font-semibold text-slate-900">{formatRWF(p.sellingPrice)}</div>
-                          <div className="text-xs text-slate-400">Cost: {formatRWF(p.costPrice)}</div>
+                          {isAdmin && <div className="text-xs text-slate-400">Cost: {formatRWF(p.costPrice)}</div>}
                         </td>
                         <td className="py-3 px-4 font-bold text-slate-800">{p.stockQuantity}</td>
                         <td className="py-3 px-4">{getStatusBadge(p)}</td>
                         <td className="py-3 px-4 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              onClick={() => handleAddToMarketListFromProduct(p, 5, 'Added from Inventory')}
-                              className="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
-                            >
-                              + Market
-                            </button>
-                            <button
-                              onClick={() => {
-                                setSelectedRestockProd(p);
-                                setActiveTab('restock');
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100"
-                            >
-                              + Stock
-                            </button>
-                            <button
-                              onClick={() => setAdjustModal({ product: p, type: 'RETURN', qty: 1, note: '' })}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200"
-                            >
-                              Adjust
-                            </button>
-                          </div>
+                          {isAdmin ? (
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => handleAddToMarketListFromProduct(p, 5, 'Added from Inventory')}
+                                className="px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold hover:bg-indigo-100"
+                              >
+                                + Market
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setSelectedRestockProd(p);
+                                  setActiveTab('restock');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100"
+                              >
+                                + Stock
+                              </button>
+                              <button
+                                onClick={() => setAdjustModal({ product: p, type: 'RETURN', qty: 1, note: '' })}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200"
+                              >
+                                Adjust
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400">View only</span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -914,7 +941,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         )}
 
         {/* ==================== 3. REGISTER NEW PRODUCT ==================== */}
-        {activeTab === 'new-product' && (
+        {activeTab === 'new-product' && isAdmin && (
           <div className="max-w-3xl mx-auto space-y-6">
             <div>
               <h2 className="text-2xl font-bold tracking-tight">Register New Product</h2>
@@ -1013,7 +1040,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                     onChange={(e) => setNewProd({ ...newProd, category: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
                   >
-                    {CATEGORIES.map((c) => (
+                    {cats.map((c) => (
                       <option key={c} value={c}>{c}</option>
                     ))}
                   </select>
@@ -1106,7 +1133,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         )}
 
         {/* ==================== 4. RESTOCK (ADD QUANTITY) ==================== */}
-        {activeTab === 'restock' && (
+        {activeTab === 'restock' && isAdmin && (
           <div className="space-y-6">
             <div>
               <h2 className="text-2xl font-bold tracking-tight">Restock Existing Item</h2>
@@ -1247,7 +1274,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                   className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm"
                 >
                   <option value="All">All Categories</option>
-                  {CATEGORIES.map((c) => (
+                  {cats.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
@@ -1406,7 +1433,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         )}
 
         {/* ==================== 6. MARKET / RESTOCK SHOPPING LIST ==================== */}
-        {activeTab === 'market' && (
+        {activeTab === 'market' && isAdmin && (
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
@@ -1506,7 +1533,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                       onChange={(e) => setNewMarketItem({ ...newMarketItem, category: e.target.value })}
                       className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
                     >
-                      {CATEGORIES.map((c) => (
+                      {cats.map((c) => (
                         <option key={c} value={c}>{c}</option>
                       ))}
                     </select>
@@ -1646,7 +1673,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                     onChange={(e) => setNewReq({ ...newReq, category: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
                   >
-                    {CATEGORIES.map((c) => (
+                    {cats.map((c) => (
                       <option key={c} value={c}>{c}</option>
                     ))}
                   </select>
@@ -1715,12 +1742,14 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                         >
                           +1 Request
                         </button>
-                        <button
-                          onClick={() => handleSendRequestToMarket(req)}
-                          className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold flex items-center gap-1"
-                        >
-                          <Send size={11} /> {req.sentToMarket ? 'In Market List' : 'To Market List'}
-                        </button>
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleSendRequestToMarket(req)}
+                            className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold flex items-center gap-1"
+                          >
+                            <Send size={11} /> {req.sentToMarket ? 'In Market List' : 'To Market List'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1729,8 +1758,55 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           </div>
         )}
 
-        {/* ==================== 8. TIME-BASED ACTIVITY REPORTS & HISTORY ==================== */}
-        {activeTab === 'history' && (
+        {/* ==================== 8. CATEGORY MANAGEMENT (ADMIN) ==================== */}
+        {activeTab === 'categories' && isAdmin && (
+          <div className="max-w-3xl mx-auto space-y-6">
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight">Categories</h2>
+              <p className="text-sm text-slate-500">Product categories used across inventory, requests, and the market list.</p>
+            </div>
+            <form onSubmit={handleAddCategory} className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row gap-3 items-stretch">
+              <input
+                type="text"
+                required
+                maxLength={40}
+                placeholder="New category name (e.g., Scarves)"
+                value={newCategory}
+                onChange={(e) => setNewCategory(e.target.value)}
+                className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              <button type="submit" className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm">
+                Add Category
+              </button>
+            </form>
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm divide-y divide-slate-100">
+              {categories.map((c) => {
+                const count = products.filter((p) => p.category === c.name).length;
+                return (
+                  <div key={c.id} className="flex items-center justify-between px-4 py-3">
+                    <div>
+                      <div className="font-semibold text-sm">{c.name}</div>
+                      <div className="text-xs text-slate-500">{count} product(s) in inventory</div>
+                    </div>
+                    <button
+                      onClick={() => handleDeleteCategory(c.id)}
+                      className="p-2 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50"
+                      title="Remove category"
+                    >
+                      <Trash size={16} />
+                    </button>
+                  </div>
+                );
+              })}
+              {categories.length === 0 && (
+                <div className="px-4 py-6 text-sm text-slate-400 text-center">No categories yet.</div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== 9. TIME-BASED ACTIVITY REPORTS & HISTORY ==================== */}
+        {activeTab === 'history' && isAdmin && (
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
@@ -1915,7 +1991,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           { id: 'inventory', label: 'Stock', icon: Package },
           { id: 'market', label: 'Market', icon: ClipboardList },
           { id: 'more', label: 'More', icon: Layers }
-        ].map((item) => {
+        ].filter((item) => isAdmin || item.id !== 'market').map((item) => {
           const Icon = item.icon;
           const active = item.id === 'more' ? mobileMenuOpen : activeTab === item.id;
           return (
@@ -1969,7 +2045,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-3">
-              {navItems.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (

@@ -49,8 +49,8 @@ so pushing code cannot change hosted data or credentials.
 
 | Account | Password | Can do |
 |---|---|---|
-| admin | Admin@123 | Everything, plus manage accounts |
-| manager | Manager@123 | Sell and manage products, stock, market list, requests, reports |
+| admin | Admin@123 | Everything: selling, inventory management (register/restock/adjust), Market List, requests, reports and emailed report PDFs, categories, and user accounts |
+| manager | Manager@123 | Seller activities: point of sale, read-only inventory (no cost prices), recording and counting customer requests, and their own sales history |
 
 Change both passwords under "Manage accounts" before real use.
 

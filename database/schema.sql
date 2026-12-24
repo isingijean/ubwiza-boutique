@@ -40,6 +40,13 @@ CREATE TABLE users (
 	UNIQUE (username)
 );
 
+CREATE TABLE categories (
+	id INTEGER NOT NULL AUTO_INCREMENT, 
+	name VARCHAR(40), 
+	PRIMARY KEY (id), 
+	UNIQUE (name)
+);
+
 CREATE TABLE market_list (
 	id INTEGER NOT NULL AUTO_INCREMENT, 
 	product_id INTEGER, 

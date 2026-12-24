@@ -61,15 +61,21 @@ def db():
 def initialize_database():
     try:
         Base.metadata.create_all(engine)
-        with Session.begin() as s:
-            if s.query(User).first():
-                return
+        seed_defaults()
+    except Exception as error:
+        print(f"Database startup initialization failed: {type(error).__name__}", flush=True)
+
+def seed_defaults():
+    """Create the default categories and, only on a brand-new database, the
+    admin and manager accounts. Never overwrites existing data."""
+    with Session.begin() as s:
+        if not s.query(Category).count():
+            s.add_all([Category(name=n) for n in DEFAULT_CATEGORIES])
+        if not s.query(User).count():
             s.add_all([
                 User(username=ADMIN_USERNAME, role="admin", password_hash=hash_pw(ADMIN_PASSWORD)),
                 User(username=MANAGER_USERNAME, role="manager", password_hash=hash_pw(MANAGER_PASSWORD)),
             ])
-    except Exception as error:
-        print(f"Database startup initialization failed: {type(error).__name__}", flush=True)
 
 @app.get("/api/health")
 def health():
@@ -146,34 +152,48 @@ def create(s, u, b, qty, note):
     if qty: move(s, u, p, qty, "NEW", note)
 
 @app.get("/api/state")
-def state(s=Depends(db, scope="function"), _=Depends(user)):
+def state(s=Depends(db, scope="function"), u=Depends(user)):
     now = datetime.now()
     prods = {p.id: p for p in s.query(Product).order_by(Product.id.desc())}
     items, sold, last = {}, {}, {}
     txns = s.query(Transaction).order_by(Transaction.id.desc()).all()
+    if u.role != "admin":
+        # Sellers only ever see receipts they rang up themselves.
+        txns = [t for t in txns if t.user_id == u.id]
     dates = {t.id: t.created_at for t in txns}
     for i in s.query(Item):
+        if i.transaction_id not in dates:
+            continue
         p, d = prods[i.product_id], dates[i.transaction_id]
         items.setdefault(i.transaction_id, []).append({"productId": p.id, "name": p.name, "imageUrl": p.image_url,
             "qty": i.quantity, "price": i.unit_price_at_sale, "originalPrice": i.original_price})
         last[p.id] = max(d, last.get(p.id, d))
         if (now - d).days < 14: sold[p.id] = sold.get(p.id, 0) + i.quantity
-    return {
-        "products": [{**row(p), "salesVelocity": sold.get(p.id, 0) / 14,
+    def product_row(p):
+        data = row(p)
+        if u.role != "admin":
+            data.pop("costPrice", None)  # purchase cost is admin-only information
+        return data
+    result = {
+        "role": u.role,
+        "categories": [{"id": c.id, "name": c.name} for c in s.query(Category).order_by(Category.name)],
+        "products": [{**product_row(p), "salesVelocity": sold.get(p.id, 0) / 14,
             "daysSinceLastSale": (now - last.get(p.id, p.created_at)).days} for p in prods.values()],
         "transactions": [{"id": t.receipt_code, "date": t.created_at, "items": items.get(t.id, []), "subtotal": t.subtotal,
             "discount": t.discount, "total": t.total_amount, "paymentMethod": t.payment_method} for t in txns],
-        "movements": [{**row(m), "type": m.movement_type, "productName": prods[m.product_id].name,
-            "productImage": prods[m.product_id].image_url} for m in s.query(Movement).order_by(Movement.id.desc())],
-        "requests": [{**row(r), "count": r.request_count} for r in s.query(Request).order_by(Request.request_count.desc())],
-        "marketList": [row(m) for m in s.query(Market).order_by(Market.id.desc())]}
+        "requests": [{**row(r), "count": r.request_count} for r in s.query(Request).order_by(Request.request_count.desc())]}
+    if u.role == "admin":
+        result["movements"] = [{**row(m), "type": m.movement_type, "productName": prods[m.product_id].name,
+            "productImage": prods[m.product_id].image_url} for m in s.query(Movement).order_by(Movement.id.desc())]
+        result["marketList"] = [row(m) for m in s.query(Market).order_by(Market.id.desc())]
+    return result
 
 @app.post("/api/products")
-def add_product(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+def add_product(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     if not b.get("name", "").strip(): fail("Name required")
     create(s, u, b, num(b.get("stockQuantity")), "Initial product registration"); return {}
 @app.post("/api/products/{id}/stock")
-def stock(id: int, b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+def stock(id: int, b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     kind, qty = b.get("type"), num(b.get("qty"), 1)
     if kind not in ("RESTOCK", "RETURN", "DAMAGE"): fail("Invalid type")
     move(s, u, get(s, Product, id), -qty if kind == "DAMAGE" else qty, kind, b.get("note") or kind.title()); return {}
@@ -194,10 +214,13 @@ def sale(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
 def add_request(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
     s.add(Request(**{k: b.get(k) or "" for k in ("name","category","variant","note")}, image_url=image(b.get("imageUrl")))); return {}
 @app.post("/api/requests/{id}/{action}")
-def act_request(id: int, action: str, s=Depends(db, scope="function"), _=Depends(user)):
+def act_request(id: int, action: str, s=Depends(db, scope="function"), u=Depends(user)):
     r = get(s, Request, id)
-    if action == "plus": r.request_count += 1
-    elif not r.sent_to_market:
+    if action == "plus":
+        r.request_count += 1
+        return {}
+    if u.role != "admin": fail("Admin only", 403)
+    if not r.sent_to_market:
         r.sent_to_market = True
         size, _, color = (r.variant or "").partition("•")
         q = max(2, r.request_count)
@@ -205,7 +228,7 @@ def act_request(id: int, action: str, s=Depends(db, scope="function"), _=Depends
             planned_qty=q, actual_qty=q, image_url=r.image_url, status="PENDING", note=f"Customer requests: {r.request_count}"))
     return {}
 @app.post("/api/market")
-def add_market(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
+def add_market(b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
     q = num(b.get("plannedQty", 5), 1)
     if b.get("productId"):
         p = get(s, Product, b["productId"])
@@ -218,7 +241,7 @@ def add_market(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
         d.update(is_new_item=True, unit_cost=num(b.get("unitCost")), selling_price=num(b.get("sellingPrice")))
     s.add(Market(**d, planned_qty=q, actual_qty=q, status="PENDING", note=b.get("note") or "")); return {}
 @app.post("/api/market/approve")
-def approve(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+def approve(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     for x in b["items"]:
         m = get(s, Market, x["id"])
         if m.status != "PENDING": continue
@@ -231,8 +254,25 @@ def approve(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
         m.status, m.actual_qty, m.unit_cost, m.approved_at = "APPROVED", q, cost, datetime.now()
     return {}
 @app.delete("/api/market/{id}")
-def remove(id: int, s=Depends(db, scope="function"), _=Depends(user)):
+def remove(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
     s.delete(get(s, Market, id)); return {}
+
+@app.get("/api/categories")
+def list_categories(s=Depends(db, scope="function"), _=Depends(user)):
+    return [{"id": c.id, "name": c.name} for c in s.query(Category).order_by(Category.name)]
+@app.post("/api/categories")
+def add_category(b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
+    name = (b.get("name") or "").strip()
+    if not name or len(name) > 40: fail("Category name (1-40 characters) required")
+    if s.query(Category).filter_by(name=name).first(): fail("Category already exists")
+    s.add(Category(name=name)); return {}
+@app.delete("/api/categories/{id}")
+def delete_category(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
+    c = get(s, Category, id)
+    used = s.query(Product).filter_by(category=c.name).first() or s.query(Request).filter_by(category=c.name).first() \
+        or s.query(Market).filter_by(category=c.name).first()
+    if used: fail("Category is used by existing products, requests, or market items")
+    s.delete(c); return {}
 
 def format_rwf(amount):
     return f"{int(amount or 0):,} RWF"
@@ -443,7 +483,7 @@ def create_report_pdf(period_label, period, generated_by, txns, items_by_txn, mo
     return buffer.getvalue()
 
 @app.post("/api/reports/email")
-def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     if not SMTP_USERNAME or not SMTP_PASSWORD:
         fail("SMTP is not configured", 500)
 
