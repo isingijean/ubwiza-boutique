@@ -582,9 +582,15 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     if period not in ("daily", "weekly", "monthly", "all"):
         fail("Invalid report period")
 
-    recipient = (b.get("email") or SMTP_DEFAULT_TO).strip()
-    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", recipient):
+    recipient_input = (b.get("email") or SMTP_DEFAULT_TO).strip()
+    # Support comma-separated recipients (e.g. "a@x.com, b@y.com")
+    recipients = [r.strip() for r in recipient_input.split(",") if r.strip()]
+    if not recipients:
         fail("A valid recipient email is required")
+    invalid = [r for r in recipients if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", r)]
+    if invalid:
+        fail(f"Invalid email address(es): {', '.join(invalid)}")
+    recipient = recipients[0]  # used in return value and plain-text summary
 
     now = datetime.now()
     def in_period(d):
@@ -634,7 +640,7 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
             from_addr = SMTP_FROM if SMTP_FROM else "onboarding@resend.dev"
             payload = _json.dumps({
                 "from": from_addr,
-                "to": [recipient],
+                "to": recipients,
                 "subject": f"{APP_NAME} - {period_label} Activity Report",
                 "text": (
                     f"{period_label} report\n\n"
@@ -666,7 +672,7 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
             message = EmailMessage()
             message["Subject"] = f"{APP_NAME} - {period_label} Activity Report"
             message["From"] = SMTP_FROM
-            message["To"] = recipient
+            message["To"] = ", ".join(recipients)
             message.set_content(
                 f"{period_label} report\n\n"
                 f"Transactions: {len(filtered)}\n"
@@ -696,4 +702,4 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     except Exception as e:
         fail(f"Could not send report: {str(e)}", 502)
 
-    return {"recipient": recipient, "sent": True}
+    return {"recipient": ", ".join(recipients), "sent": True}
