@@ -147,6 +147,47 @@ if __name__ == "__main__":
             c.execute(text("ALTER TABLE users ADD COLUMN role_id INTEGER NULL"))
             print("Added users.role_id")
 
+        # 10b. Widen role column if it was VARCHAR(10) — superadmin needs 10+ chars.
+        u_col_types = {col["name"]: str(col.get("type","")) for col in inspector.get_columns("users")}
+        if "10" in u_col_types.get("role",""):
+            c.execute(text("ALTER TABLE users MODIFY COLUMN `role` VARCHAR(15) NOT NULL DEFAULT ''"))
+            print("Widened users.role to VARCHAR(15)")
+
+        # 10c. Migrate superadmins table into users (boutique_id=NULL, role='superadmin').
+        if "superadmins" in tables:
+            sa_rows = c.execute(text("SELECT username, password_hash, active FROM superadmins")).fetchall()
+            for sa_username, sa_hash, sa_active in sa_rows:
+                exists = c.execute(
+                    text("SELECT id FROM users WHERE username = :u"), {"u": sa_username}
+                ).scalar()
+                if not exists:
+                    c.execute(text(
+                        "INSERT INTO users (boutique_id, username, password_hash, role, role_id, active, created_at) "
+                        "VALUES (NULL, :u, :h, 'superadmin', NULL, :a, NOW())"
+                    ), {"u": sa_username, "h": sa_hash, "a": int(sa_active)})
+                    print(f"Migrated superadmin '{sa_username}' into users table")
+                else:
+                    # Update role to superadmin if already exists
+                    c.execute(text(
+                        "UPDATE users SET role='superadmin', boutique_id=NULL, role_id=NULL WHERE id=:id"
+                    ), {"id": exists})
+                    print(f"Updated existing user '{sa_username}' to superadmin role")
+
+        # 10d. Drop the old per-boutique unique key on username, replace with global unique.
+        idx_names = {r[2] for r in c.execute(text("SHOW INDEX FROM users")).fetchall()}
+        if "uq_user_boutique_username" in idx_names:
+            try:
+                c.execute(text("ALTER TABLE users DROP INDEX uq_user_boutique_username"))
+                print("Dropped uq_user_boutique_username")
+            except Exception as e:
+                print(f"Could not drop uq_user_boutique_username: {e}")
+        if "username" not in idx_names:
+            try:
+                c.execute(text("ALTER TABLE users ADD UNIQUE KEY username (username)"))
+                print("Added global unique index on users.username")
+            except Exception as e:
+                print(f"Could not add users.username unique: {e}")
+
         # 11. Seed roles table per boutique if not already done.
         all_bids = [r[0] for r in c.execute(text("SELECT id FROM boutiques")).fetchall()]
         for bid in all_bids:
@@ -169,8 +210,8 @@ if __name__ == "__main__":
         if null_role_users:
             print(f"Back-filled role_id for {len(null_role_users)} user(s)")
 
-        # 13. Seed superadmin account if none exists yet.
-        sa_count = c.execute(text("SELECT COUNT(*) FROM superadmins")).scalar()
+        # 13. Seed superadmin account into the users table if none exists.
+        sa_count = c.execute(text("SELECT COUNT(*) FROM users WHERE role = 'superadmin'")).scalar()
         if not sa_count:
             sa_user = os.getenv("SUPERADMIN_USERNAME", "superadmin")
             sa_pass = os.getenv("SUPERADMIN_PASSWORD", "")
@@ -178,21 +219,21 @@ if __name__ == "__main__":
                 salt = __import__("os").urandom(16).hex()
                 sa_hash = salt + "$" + hashlib.pbkdf2_hmac("sha256", sa_pass.encode(), salt.encode(), 200_000).hex()
                 c.execute(text(
-                    "INSERT INTO superadmins (username, password_hash, active, created_at) "
-                    "VALUES (:u, :h, 1, NOW())"
+                    "INSERT INTO users (boutique_id, username, password_hash, role, role_id, active, created_at) "
+                    "VALUES (NULL, :u, :h, 'superadmin', NULL, 1, NOW())"
                 ), {"u": sa_user, "h": sa_hash})
-                print(f"Created superadmin '{sa_user}'")
+                print(f"Created superadmin user '{sa_user}' in users table")
             else:
                 print("SUPERADMIN_PASSWORD not set — skipping superadmin seed")
 
     final_tables = set(inspect(engine).get_table_names())
     print(f"\nAll tables: {sorted(final_tables)}")
     with engine.connect() as c:
-        boutiques  = c.execute(text("SELECT COUNT(*) FROM boutiques")).scalar()
-        users      = c.execute(text("SELECT COUNT(*) FROM users")).scalar()
-        cats       = c.execute(text("SELECT COUNT(*) FROM categories")).scalar()
-        roles      = c.execute(text("SELECT COUNT(*) FROM roles")).scalar()
-        superadmins = c.execute(text("SELECT COUNT(*) FROM superadmins")).scalar()
+        boutiques   = c.execute(text("SELECT COUNT(*) FROM boutiques")).scalar()
+        users       = c.execute(text("SELECT COUNT(*) FROM users")).scalar()
+        cats        = c.execute(text("SELECT COUNT(*) FROM categories")).scalar()
+        roles       = c.execute(text("SELECT COUNT(*) FROM roles")).scalar()
+        superadmins = c.execute(text("SELECT COUNT(*) FROM users WHERE role='superadmin'")).scalar()
     host_hint = DATABASE_URL.split("@")[-1].split("/")[0]
     print(f"Applied schema to {host_hint} (ssl={DB_SSL})")
-    print(f"boutiques={boutiques}  users={users}  categories={cats}  roles={roles}  superadmins={superadmins}")
+    print(f"boutiques={boutiques}  users={users} (incl. {superadmins} superadmin)  categories={cats}  roles={roles}")

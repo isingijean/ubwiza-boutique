@@ -40,6 +40,12 @@ services:
         value: manager
       - key: MANAGER_PASSWORD
         sync: false
+      - key: SUPERADMIN_SECRET
+        sync: false
+      - key: SUPERADMIN_USERNAME
+        value: superadmin
+      - key: SUPERADMIN_PASSWORD
+        sync: false
     disk:
       name: ubwiza-uploads
       mountPath: /var/data

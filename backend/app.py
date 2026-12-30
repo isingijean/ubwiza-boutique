@@ -28,7 +28,6 @@ from config import (
     SUPERADMIN_USERNAME, SUPERADMIN_PASSWORD,
 )
 from models import *
-
 app = FastAPI(title=APP_NAME)
 app.add_middleware(
     CORSMiddleware,
@@ -68,12 +67,15 @@ def initialize_database():
         print(f"Database startup initialization failed: {type(error).__name__}", flush=True)
 
 def seed_defaults():
-    """Seed the first boutique + its admin/manager only on a completely empty database.
-    For every subsequent boutique, use POST /api/register instead."""
+    """Seed the first boutique + its admin/manager, and the global superadmin,
+    only on a completely empty database."""
     with Session.begin() as s:
-        # Seed platform superadmin if none exists yet
-        if not s.query(SuperAdmin).count() and SUPERADMIN_USERNAME and SUPERADMIN_PASSWORD:
-            s.add(SuperAdmin(username=SUPERADMIN_USERNAME, password_hash=hash_pw(SUPERADMIN_PASSWORD)))
+        # Seed platform superadmin into the users table (boutique_id=NULL).
+        if not s.query(User).filter_by(role="superadmin").count():
+            if SUPERADMIN_USERNAME and SUPERADMIN_PASSWORD:
+                s.add(User(boutique_id=None, username=SUPERADMIN_USERNAME,
+                           role="superadmin", role_id=None,
+                           password_hash=hash_pw(SUPERADMIN_PASSWORD)))
         if s.query(Boutique).count():
             return  # boutiques already exist; don't overwrite tenant data
         slug = re.sub(r"[^a-z0-9]+", "-", APP_NAME.lower()).strip("-") or "ubwiza"
@@ -85,8 +87,10 @@ def seed_defaults():
         s.add_all([Category(name=n, boutique_id=b.id) for n in DEFAULT_CATEGORIES])
         from config import ADMIN_USERNAME, ADMIN_PASSWORD, MANAGER_USERNAME, MANAGER_PASSWORD
         s.add_all([
-            User(boutique_id=b.id, username=ADMIN_USERNAME,   role="admin",   role_id=admin_role.id,   password_hash=hash_pw(ADMIN_PASSWORD)),
-            User(boutique_id=b.id, username=MANAGER_USERNAME, role="manager", role_id=manager_role.id, password_hash=hash_pw(MANAGER_PASSWORD)),
+            User(boutique_id=b.id, username=ADMIN_USERNAME,   role="admin",
+                 role_id=admin_role.id,   password_hash=hash_pw(ADMIN_PASSWORD)),
+            User(boutique_id=b.id, username=MANAGER_USERNAME, role="manager",
+                 role_id=manager_role.id, password_hash=hash_pw(MANAGER_PASSWORD)),
         ])
 
 @app.get("/api/health")
@@ -102,7 +106,7 @@ def health():
         raise HTTPException(503, f"Database unavailable: {type(error).__name__}")
 
 def user(authorization: str = Header(""), s=Depends(db, scope="function")):
-    """Verify the bearer token and return the User ORM row (which carries boutique_id)."""
+    """Verify the bearer token and return the User ORM row for any role."""
     try:
         uid, exp, sig = authorization.removeprefix("Bearer ").split(".")
         assert hmac.compare_digest(sig, sign(f"{uid}.{exp}")) and int(exp) > time.time()
@@ -111,7 +115,11 @@ def user(authorization: str = Header(""), s=Depends(db, scope="function")):
     except Exception: fail("Please sign in", 401)
 
 def admin(u=Depends(user)):
-    if u.role != "admin": fail("Admin only", 403)
+    if u.role not in ("admin", "superadmin"): fail("Admin only", 403)
+    return u
+
+def superadmin_required(u=Depends(user)):
+    if u.role != "superadmin": fail("Superadmin only", 403)
     return u
 
 # ---------------------------------------------------------------------------
@@ -156,36 +164,53 @@ def register_boutique(b: dict, s=Depends(db, scope="function")):
 
 @app.post("/api/login")
 def login(b: dict, s=Depends(db, scope="function")):
-    # Accept boutique_slug to disambiguate users with the same username across boutiques.
-    # If omitted, falls back to a global match (fine when usernames are globally unique).
+    """
+    Single login endpoint for all users — boutique admins, managers, AND superadmin.
+    Superadmin has no boutique; everyone else must belong to an active boutique.
+    """
+    username = (b.get("username") or "").strip()
+    password = b.get("password", "")
+    # Optional: narrow to a specific boutique when usernames are shared across tenants.
     slug = (b.get("boutiqueSlug") or "").strip()
-    q = s.query(User).filter_by(username=b.get("username"), active=True)
+
+    q = s.query(User).filter_by(username=username, active=True)
     if slug:
         bout = s.query(Boutique).filter_by(slug=slug, active=True).first()
         if not bout: fail("Boutique not found", 404)
         q = q.filter_by(boutique_id=bout.id)
     u = q.first()
-    if not u or not hmac.compare_digest(u.password_hash, hash_pw(b.get("password", ""), u.password_hash.split("$")[0])):
+    if not u or not hmac.compare_digest(u.password_hash, hash_pw(password, u.password_hash.split("$")[0])):
         fail("Wrong username or password", 401)
-    bout = s.get(Boutique, u.boutique_id)
+    # For non-superadmin users, verify their boutique is active.
+    if u.role != "superadmin":
+        bout = s.get(Boutique, u.boutique_id)
+        if not bout or not bout.active:
+            fail("This boutique is currently inactive", 403)
+        boutique_name = bout.name
+        boutique_slug = bout.slug
+    else:
+        boutique_name = ""
+        boutique_slug = ""
     t = f"{u.id}.{int(time.time()) + 43200}"
     return {
         "token": f"{t}.{sign(t)}",
         "username": u.username,
         "role": u.role,
         "roleId": u.role_id,
-        "boutiqueName": bout.name if bout else "",
-        "boutiqueSlug": bout.slug if bout else "",
+        "boutiqueName": boutique_name,
+        "boutiqueSlug": boutique_slug,
     }
 
 @app.get("/api/roles")
 def list_roles(s=Depends(db, scope="function"), u=Depends(user)):
-    """Return the roles defined for this boutique."""
+    """Return the roles defined for this boutique (not applicable to superadmin)."""
+    if not u.boutique_id: fail("Superadmin is not scoped to a boutique", 400)
     return [{"id": r.id, "name": r.name}
             for r in s.query(Role).filter_by(boutique_id=u.boutique_id).order_by(Role.name)]
 
 @app.get("/api/users")
 def users(s=Depends(db, scope="function"), u=Depends(admin)):
+    if not u.boutique_id: fail("Use /api/superadmin/boutiques to manage boutiques", 400)
     return [
         {"id": x.id, "username": x.username, "role": x.role, "roleId": x.role_id, "active": x.active}
         for x in s.query(User).filter_by(boutique_id=u.boutique_id)
@@ -214,40 +239,10 @@ def save_user(b: dict, s=Depends(db, scope="function"), me=Depends(admin)):
     return {}
 
 # ---------------------------------------------------------------------------
-# SuperAdmin routes — platform-level, not boutique-scoped
+# SuperAdmin routes — platform-level management; uses the unified token
 # ---------------------------------------------------------------------------
-def _sign_superadmin(sa_id: int) -> str:
-    t = f"sa:{sa_id}.{int(time.time()) + 43200}"
-    return f"{t}.{sign(t)}"
-
-def superadmin_user(authorization: str = Header(""), s=Depends(db, scope="function")):
-    """Verify a superadmin bearer token."""
-    try:
-        raw = authorization.removeprefix("Bearer ")
-        prefix, exp, sig = raw.rsplit(".", 2)
-        assert raw.startswith("sa:")
-        assert hmac.compare_digest(sig, sign(f"{prefix}.{exp}")) and int(exp) > time.time()
-        sa_id = int(prefix.split(":")[1].split(".")[0])
-        sa = s.get(SuperAdmin, sa_id); assert sa and sa.active
-        return sa
-    except Exception: fail("Superadmin sign-in required", 401)
-
-@app.post("/api/superadmin/login")
-def superadmin_login(b: dict, s=Depends(db, scope="function")):
-    """Platform-level login — returns a token scoped to no boutique."""
-    sa = s.query(SuperAdmin).filter_by(username=b.get("username"), active=True).first()
-    if not sa or not hmac.compare_digest(sa.password_hash, hash_pw(b.get("password", ""), sa.password_hash.split("$")[0])):
-        fail("Wrong username or password", 401)
-    return {
-        "token": _sign_superadmin(sa.id),
-        "username": sa.username,
-        "role": "superadmin",
-        "boutiqueName": "",
-        "boutiqueSlug": "",
-    }
-
 @app.get("/api/superadmin/boutiques")
-def superadmin_boutiques(s=Depends(db, scope="function"), _=Depends(superadmin_user)):
+def superadmin_boutiques(s=Depends(db, scope="function"), _=Depends(superadmin_required)):
     """List all registered boutiques with their user counts."""
     result = []
     for b in s.query(Boutique).order_by(Boutique.created_at.desc()):
@@ -260,15 +255,15 @@ def superadmin_boutiques(s=Depends(db, scope="function"), _=Depends(superadmin_u
     return result
 
 @app.post("/api/superadmin/boutiques/{id}/toggle")
-def superadmin_toggle_boutique(id: int, s=Depends(db, scope="function"), _=Depends(superadmin_user)):
+def superadmin_toggle_boutique(id: int, s=Depends(db, scope="function"), _=Depends(superadmin_required)):
     """Enable or disable a boutique (blocks all logins from that tenant)."""
     b = s.get(Boutique, id) or fail("Boutique not found", 404)
     b.active = not b.active
     return {"id": b.id, "name": b.name, "active": b.active}
 
 @app.post("/api/superadmin/register")
-def superadmin_register_boutique(b: dict, s=Depends(db, scope="function"), _=Depends(superadmin_user)):
-    """Create a boutique directly — no SUPERADMIN_SECRET needed (token auth instead)."""
+def superadmin_register_boutique(b: dict, s=Depends(db, scope="function"), _=Depends(superadmin_required)):
+    """Create a boutique directly — authenticated by superadmin token, no secret needed."""
     bname = (b.get("boutiqueName") or "").strip()
     if not bname: fail("Boutique name required")
     uname = (b.get("username") or "").strip()
@@ -287,8 +282,11 @@ def superadmin_register_boutique(b: dict, s=Depends(db, scope="function"), _=Dep
     admin_role   = Role(boutique_id=bout.id, name="admin")
     manager_role = Role(boutique_id=bout.id, name="manager")
     s.add_all([admin_role, manager_role]); s.flush()
-    s.add(User(boutique_id=bout.id, username=uname, role="admin", role_id=admin_role.id, password_hash=hash_pw(pw)))
+    s.add(User(boutique_id=bout.id, username=uname, role="admin",
+               role_id=admin_role.id, password_hash=hash_pw(pw)))
     return {"boutiqueName": bname, "slug": slug, "username": uname}
+
+def camel(k): return re.sub(r"_(\w)", lambda m: m[1].upper(), k)
 def row(o): return {camel(c.name): getattr(o, c.name) for c in o.__table__.columns}
 def image(v):
     m = re.match(r"data:image/(jpeg|png|webp);base64,(.+)", v or "")
@@ -324,6 +322,7 @@ def create(s, u, b, qty, note):
 
 @app.get("/api/state")
 def state(s=Depends(db, scope="function"), u=Depends(user)):
+    if not u.boutique_id: fail("Superadmin has no boutique — use /api/superadmin/boutiques", 400)
     bid = u.boutique_id
     now = datetime.now()
     bout = s.get(Boutique, bid)

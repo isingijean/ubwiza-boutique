@@ -34,43 +34,31 @@ class Boutique(Base):
     created_at = At()
 
 # ---------------------------------------------------------------------------
-# Roles — defined per boutique so each tenant can see its own role list.
-# Default roles are "admin" and "manager"; more can be added per boutique.
+# Roles — defined per boutique.  Default roles: "admin", "manager".
 # ---------------------------------------------------------------------------
 class Role(Base):
     __tablename__ = "roles"
     id = PK()
     boutique_id = FK("boutiques")
-    name = S(20)                    # e.g. "admin", "manager", "cashier"
+    name = S(20)
     __table_args__ = (UniqueConstraint("boutique_id", "name", name="uq_role_boutique_name"),)
 
 # ---------------------------------------------------------------------------
-# SuperAdmin — platform-level account not scoped to any boutique.
-# Can list all boutiques and register new ones without needing the secret.
-# ---------------------------------------------------------------------------
-class SuperAdmin(Base):
-    __tablename__ = "superadmins"
-    id = PK()
-    username = S(50, unique=True)
-    password_hash = S(200)
-    active = Column(Boolean, default=True)
-    created_at = At()
-
-# ---------------------------------------------------------------------------
-# Users — scoped to a boutique; role stored as FK to roles table
+# Users — covers ALL user types in a single table:
+#   • role = "admin"      → boutique admin,  boutique_id set
+#   • role = "manager"    → boutique staff,  boutique_id set
+#   • role = "superadmin" → platform admin,  boutique_id NULL
 # ---------------------------------------------------------------------------
 class User(Base):
     __tablename__ = "users"
     id = PK()
-    boutique_id = FK("boutiques")
-    username = S(50)
+    boutique_id = Column(Integer, ForeignKey("boutiques.id"), nullable=True)   # NULL for superadmin
+    username = S(50, unique=True)      # globally unique — superadmin must not clash with any boutique user
     password_hash = S(200)
-    role_id = Column(Integer, ForeignKey("roles.id"), nullable=True)
-    # role VARCHAR kept for backward-compat read; always kept in sync with role_id
-    role = S(10)
+    role_id = Column(Integer, ForeignKey("roles.id"), nullable=True)           # NULL for superadmin (no boutique)
+    role = S(15)                       # "admin" | "manager" | "superadmin"
     active = Column(Boolean, default=True)
     created_at = At()
-    __table_args__ = (UniqueConstraint("boutique_id", "username", name="uq_user_boutique_username"),)
 
 class Product(Base):
     __tablename__ = "products"
