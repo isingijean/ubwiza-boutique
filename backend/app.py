@@ -2,6 +2,7 @@ import base64, hashlib, hmac, io, os, re, smtplib, time, uuid
 from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
+from sqlalchemy.exc import IntegrityError
 from fastapi import FastAPI, Depends, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -150,6 +151,7 @@ def create(s, u, b, qty, note):
         cost_price=num(b.get("costPrice")), selling_price=num(b.get("sellingPrice")), low_stock_threshold=num(b.get("lowStockThreshold", 2)))
     s.add(p); s.flush()
     if qty: move(s, u, p, qty, "NEW", note)
+    return p
 
 @app.get("/api/state")
 def state(s=Depends(db, scope="function"), u=Depends(user)):
@@ -196,18 +198,12 @@ def state(s=Depends(db, scope="function"), u=Depends(user)):
             "productImage": prods[m.product_id].image_url} for m in s.query(Movement).order_by(Movement.id.desc())]
     return result
 
-@app.post("/api/products")
-def add_product(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
-    if not b.get("name", "").strip(): fail("Name required")
-    create(s, u, b, num(b.get("stockQuantity")), "Initial product registration"); return {}
-@app.put("/api/products/{id}")
-def update_product(id: int, b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
-    p = get(s, Product, id)
+def _apply_product_update(s, p, b):
+    """Shared field-update logic for PUT /api/products/{id} and the sync queue."""
     name = (b.get("name") or p.name).strip()
     if not name: fail("Name required")
     sku = (b.get("sku") or "").strip() or p.sku
-    clash = s.query(Product).filter(Product.sku == sku, Product.id != p.id).first()
-    if clash: fail("SKU already exists")
+    if s.query(Product).filter(Product.sku == sku, Product.id != p.id).first(): fail("SKU already exists")
     p.name, p.sku = name, sku
     for field, key in (("category", "category"), ("size", "size"), ("color", "color")):
         setattr(p, field, (b.get(key) or "") or getattr(p, field))
@@ -215,6 +211,14 @@ def update_product(id: int, b: dict, s=Depends(db, scope="function"), _=Depends(
     if "sellingPrice" in b: p.selling_price = num(b.get("sellingPrice"))
     if "lowStockThreshold" in b: p.low_stock_threshold = num(b.get("lowStockThreshold"), 1)
     if b.get("imageUrl"): p.image_url = image(b.get("imageUrl"))
+
+@app.post("/api/products")
+def add_product(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    if not b.get("name", "").strip(): fail("Name required")
+    create(s, u, b, num(b.get("stockQuantity")), "Initial product registration"); return {}
+@app.put("/api/products/{id}")
+def update_product(id: int, b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
+    _apply_product_update(s, get(s, Product, id), b)
     return {}
 @app.delete("/api/products/{id}")
 def delete_product(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
@@ -227,8 +231,9 @@ def stock(id: int, b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     kind, qty = b.get("type"), num(b.get("qty"), 1)
     if kind not in ("RESTOCK", "RETURN", "DAMAGE"): fail("Invalid type")
     move(s, u, get(s, Product, id), -qty if kind == "DAMAGE" else qty, kind, b.get("note") or kind.title()); return {}
-@app.post("/api/sales")
-def sale(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+def _record_sale(s, u, b):
+    """Create a transaction plus its items and stock movements. Shared by
+    POST /api/sales and the offline sync queue."""
     if not b.get("items"): fail("Cart is empty")
     t = Transaction(receipt_code="TXN-" + uuid.uuid4().hex[:8].upper(), payment_method=b.get("paymentMethod", "Cash"), user_id=u.id)
     s.add(t); s.flush(); sub = 0
@@ -238,7 +243,81 @@ def sale(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
         move(s, u, p, -q, "SALE", f"Receipt {t.receipt_code}"); sub += q * price
     t.subtotal, t.discount = sub, min(num(b.get("discount")), sub)
     t.total_amount = sub - t.discount
+    return t
+
+@app.post("/api/sales")
+def sale(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    t = _record_sale(s, u, b)
     return {"code": t.receipt_code, "total": t.total_amount}
+
+SYNC_ACTIONS = ("CREATE_SALE", "ADJUST_STOCK", "CREATE_PRODUCT", "UPDATE_PRODUCT")
+
+def _sync_product_id(temp_ids, raw):
+    """Resolve a product reference that may point at a temporary (negative)
+    client id for a product created earlier in the same sync batch."""
+    try: pid = int(raw)
+    except (TypeError, ValueError): fail("Invalid product reference")
+    return temp_ids.get(pid, pid)
+
+def _apply_sync_operation(s, u, action, p, temp_ids):
+    if action == "CREATE_SALE":
+        body = {**p, "items": [{**c, "productId": _sync_product_id(temp_ids, c.get("productId"))}
+                               for c in p.get("items", [])]}
+        return {"receiptCode": _record_sale(s, u, body).receipt_code}
+    if action == "CREATE_PRODUCT":
+        if not (p.get("name") or "").strip(): fail("Name required")
+        created = create(s, u, p, num(p.get("stockQuantity")), "Initial product registration")
+        if p.get("clientId") is not None: temp_ids[_sync_product_id(temp_ids, p.get("clientId"))] = created.id
+        return {"productId": created.id}
+    if action == "UPDATE_PRODUCT":
+        if u.role != "admin": fail("Admin only", 403)
+        _apply_product_update(s, get(s, Product, _sync_product_id(temp_ids, p.get("id") or p.get("productId"))), p)
+        return {}
+    if action == "ADJUST_STOCK":
+        if u.role != "admin": fail("Admin only", 403)
+        kind, qty = p.get("type"), num(p.get("qty"), 1)
+        if kind not in ("RESTOCK", "RETURN", "DAMAGE"): fail("Invalid type")
+        target = get(s, Product, _sync_product_id(temp_ids, p.get("id") or p.get("productId")))
+        move(s, u, target, -qty if kind == "DAMAGE" else qty, kind, p.get("note") or kind.title())
+        return {}
+    fail(f"Unsupported sync action: {action}")
+
+@app.post("/api/sync")
+def sync(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    """Replay queued offline operations in one transaction. Every operation
+    carries an idempotency key: keys already stored in processed_sync_keys are
+    skipped, so a retried sync batch can never double-deduct stock."""
+    raw = b.get("operations")
+    if not isinstance(raw, list): fail("operations must be a list")
+    ops = sorted((o for o in raw if isinstance(o, dict)), key=lambda o: o.get("timestamp") or 0)
+    known = {k.idempotency_key for k in s.query(SyncKey)}
+    synced, skipped, failed, temp_ids = [], [], [], {}
+    for o in ops:
+        key, action, payload = (o.get("idempotencyKey") or "").strip(), o.get("actionType"), o.get("payload") or {}
+        if not key or action not in SYNC_ACTIONS:
+            failed.append({"idempotencyKey": key or "?", "error": "Malformed sync operation"}); continue
+        if key in known:
+            skipped.append(key); continue
+        try:
+            # A savepoint per operation keeps one bad item from poisoning the
+            # rest of the batch; the final commit is still a single transaction.
+            with s.begin_nested():
+                result = _apply_sync_operation(s, u, action, payload, temp_ids)
+                s.add(SyncKey(idempotency_key=key, action_type=action, user_id=u.id))
+                s.flush()
+            known.add(key)
+            synced.append({"idempotencyKey": key, **(result or {})})
+        except HTTPException as e:
+            failed.append({"idempotencyKey": key, "error": str(e.detail)}); continue
+        except IntegrityError:
+            # Unique constraint raced with a concurrent sync of the same key.
+            skipped.append(key); continue
+    catalog = []
+    for p in s.query(Product).order_by(Product.id.desc()):
+        data = row(p)
+        if u.role != "admin": data.pop("costPrice", None)
+        catalog.append(data)
+    return {"synced": synced, "skipped": skipped, "failed": failed, "products": catalog}
 
 @app.post("/api/requests")
 def add_request(b: dict, s=Depends(db, scope="function"), _=Depends(user)):

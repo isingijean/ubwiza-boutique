@@ -47,6 +47,17 @@ CREATE TABLE categories (
 	UNIQUE (name)
 );
 
+CREATE TABLE processed_sync_keys (
+	id INTEGER NOT NULL AUTO_INCREMENT, 
+	idempotency_key VARCHAR(64), 
+	action_type VARCHAR(30), 
+	user_id INTEGER, 
+	created_at DATETIME, 
+	PRIMARY KEY (id), 
+	UNIQUE (idempotency_key), 
+	FOREIGN KEY(user_id) REFERENCES users (id)
+);
+
 CREATE TABLE market_list (
 	id INTEGER NOT NULL AUTO_INCREMENT, 
 	product_id INTEGER, 

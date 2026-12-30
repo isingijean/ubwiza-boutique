@@ -39,5 +39,7 @@ class Market(Base):
     __tablename__="market_list"; id=PK(); product_id=FK("products",True); name=S(); category=S(40); size=S(30); color=S(40); is_new_item=Column(Boolean,default=False); planned_qty=I(1); planned_cost=I(); actual_qty=I(1); unit_cost=I(); selling_price=I(); image_url=Column(Img); status=S(12); note=S(255); approved_at=Column(DateTime); created_at=At()
 class Category(Base):
     __tablename__="categories"; id=PK(); name=S(40,unique=True)
+class SyncKey(Base):
+    __tablename__="processed_sync_keys"; id=PK(); idempotency_key=S(64,unique=True); action_type=S(30); user_id=FK("users",True); created_at=At()
 
 DEFAULT_CATEGORIES = ["Dresses", "Shoes", "Handbags", "Accessories", "Tops", "Trousers"]

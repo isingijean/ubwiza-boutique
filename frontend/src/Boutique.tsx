@@ -35,6 +35,8 @@ import {
   Tags,
   Trash
 } from 'lucide-react';
+import InstallAppButton from './components/InstallAppButton';
+import { SyncStatusIndicator, useOfflineSync } from './sync/OfflineSync';
 
 // Helper: Generate clean SVG data URL placeholders for boutique seed items
 const makePlaceholder = (bg1, bg2, label, iconPath) => {
@@ -106,6 +108,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
   // Navigation state
   const [activeTab, setActiveTab] = useState('dashboard');
   const isAdmin = user.role === 'admin';
+  const sync = useOfflineSync();
 
   const [products, setProducts] = useState([]);
   const [transactions, setTransactions] = useState([]);
@@ -171,6 +174,16 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     run(`/transactions/${id}`, undefined, 'Receipt deleted', 'DELETE');
   };
   useEffect(() => { load().catch((e) => showToast(e.message, 'error')); }, []);
+  // When a queued offline batch finishes syncing, reload from the server so
+  // optimistic local edits are replaced with authoritative stock numbers.
+  useEffect(() => {
+    const refresh = () => { load().catch(() => {}); };
+    window.addEventListener('ubwiza:sync-complete', refresh);
+    return () => window.removeEventListener('ubwiza:sync-complete', refresh);
+  }, []);
+  useEffect(() => {
+    if (!sync.online) showToast('You are offline — changes are saved locally and will sync automatically.', 'error');
+  }, [sync.online]);
   const busy = useRef(false);
   const run = async (path, body, message, method = 'POST') => {
     if (busy.current) return null;
@@ -656,6 +669,11 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           })}
         </nav>
 
+        <div className="space-y-2">
+          <SyncStatusIndicator />
+          <InstallAppButton />
+        </div>
+
         <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-500">
           <div className="font-semibold text-slate-700 mb-1">{user.username} ({user.role})</div>
           {user.role === 'admin' && <button onClick={onUsers} className="mr-3 underline">Manage accounts</button>}
@@ -669,6 +687,8 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           <img src={assetUrl('/logo.png')} alt={APP_NAME} className="h-10 max-w-48 object-contain" />
         </div>
         <div className="flex items-center gap-2">
+          <SyncStatusIndicator compact />
+          <InstallAppButton compact />
           {user.role === 'admin' && <button onClick={onUsers} className="text-xs underline">Accounts</button>}
           <button onClick={onLogout} className="text-xs underline">Sign out</button>
           <button

@@ -1,32 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import Boutique from './Boutique';
+import { APP_NAME, apiBaseUrl, assetBaseUrl } from './api/config';
+import { createOfflineApi } from './api/offlineApi';
+import { OfflineSyncProvider } from './sync/OfflineSync';
 import './index.css';
 
 const box = 'border border-slate-300 rounded-lg p-2.5 w-full';
 const btn = 'bg-indigo-600 text-white rounded-lg p-2.5 font-semibold';
-const env = import.meta.env;
-const appName = env.VITE_APP_NAME || 'Ubwiza Boutique';
-const renderBackendUrl = 'https://ubwiza-boutique.onrender.com';
-const apiBaseUrl = (env.VITE_API_URL || (env.PROD ? renderBackendUrl : '')).replace(/\/$/, '');
-const assetBaseUrl = (env.VITE_ASSET_URL || (env.PROD ? renderBackendUrl : '')).replace(/\/$/, '');
 
 function Root() {
   const [user, setUser] = useState<any>(() => JSON.parse(sessionStorage.getItem('user') || 'null'));
   const [showUsers, setShowUsers] = useState(false);
   const [error, setError] = useState('');
   const logout = () => { sessionStorage.clear(); setUser(null); setShowUsers(false); };
-  const api = async (path: string, body?: any, method = 'GET') => {
-    const r = await fetch(apiBaseUrl + '/api' + path, {
-      method: body && method === 'GET' ? 'POST' : method,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user?.token}` },
-      body: body && JSON.stringify(body),
-    });
-    const data = await r.json().catch(() => ({}));
-    if (r.status === 401 && user) logout();
-    if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Server error');
-    return data;
-  };
+  const api = useMemo(() => createOfflineApi(logout), []);
   const login = async (e: any) => {
     e.preventDefault(); setError('');
     try {
@@ -36,7 +24,7 @@ function Root() {
   };
   if (!user) return (
     <form onSubmit={login} className="max-w-xs mx-auto mt-16 p-4 space-y-3">
-      <img src={`${assetBaseUrl}/logo.png`} alt={appName} className="h-32 w-full object-contain mb-2" />
+      <img src={`${assetBaseUrl}/logo.png`} alt={APP_NAME} className="h-32 w-full object-contain mb-2" />
       <input name="username" placeholder="Username" className={box} required />
       <input name="password" type="password" placeholder="Password" className={box} required />
       {error && <p className="text-red-600 text-sm">{error}</p>}
@@ -76,4 +64,8 @@ function Users({ api, back }: any) {
     </div>
   );
 }
-createRoot(document.getElementById('root')!).render(<Root />);
+createRoot(document.getElementById('root')!).render(
+  <OfflineSyncProvider>
+    <Root />
+  </OfflineSyncProvider>
+);
