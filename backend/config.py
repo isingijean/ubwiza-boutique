@@ -13,7 +13,9 @@ def load_env_file():
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip().strip("\"'")
-        os.environ.setdefault(key, value)
+        # Override if not set at all OR if currently empty (empty string ≠ intentionally set).
+        if not os.environ.get(key):
+            os.environ[key] = value
 
 
 load_env_file()
@@ -84,6 +86,12 @@ ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Admin@123")
 MANAGER_USERNAME = os.getenv("MANAGER_USERNAME", "manager")
 MANAGER_PASSWORD = os.getenv("MANAGER_PASSWORD", "Manager@123")
+# Token required to call POST /api/register (create a new boutique).
+# Leave blank to disable self-registration (you create boutiques manually via seed).
+SUPERADMIN_SECRET = os.getenv("SUPERADMIN_SECRET", "").strip()
+# Platform-level superadmin credentials (not scoped to any boutique).
+SUPERADMIN_USERNAME = os.getenv("SUPERADMIN_USERNAME", "superadmin").strip()
+SUPERADMIN_PASSWORD = os.getenv("SUPERADMIN_PASSWORD", "").strip()
 # Hot reload while developing locally. Never set RELOAD on Render.
 RELOAD = _as_bool(os.getenv("RELOAD", ""))
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()

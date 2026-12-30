@@ -6,6 +6,11 @@ export { apiBaseUrl };
 export const STATE_CACHE_KEY = 'state';
 export const SYNC_COMPLETE_EVENT = 'ubwiza:sync-complete';
 
+/** Call after login so the offline DB switches to the right boutique scope. */
+export function setActiveBoutiqueSlug(slug: string) {
+  import('../db/offlineDb').then(({ setActiveSlug }) => setActiveSlug(slug));
+}
+
 export function currentUser(): any {
   try {
     return JSON.parse(sessionStorage.getItem('user') || 'null');

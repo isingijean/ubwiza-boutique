@@ -109,6 +109,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
   const [activeTab, setActiveTab] = useState('dashboard');
   const isAdmin = user.role === 'admin';
   const sync = useOfflineSync();
+  const boutiqueName = user.boutiqueName || 'Ubwiza Boutique';
 
   const [products, setProducts] = useState([]);
   const [transactions, setTransactions] = useState([]);
@@ -675,6 +676,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         </div>
 
         <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-500">
+          <div className="font-semibold text-slate-800 mb-0.5 text-sm">{boutiqueName}</div>
           <div className="font-semibold text-slate-700 mb-1">{user.username} ({user.role})</div>
           {user.role === 'admin' && <button onClick={onUsers} className="mr-3 underline">Manage accounts</button>}
           <button onClick={onLogout} className="underline">Sign out</button>

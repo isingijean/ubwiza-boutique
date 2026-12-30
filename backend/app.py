@@ -24,7 +24,8 @@ from reportlab.lib.utils import ImageReader
 from config import (
     SECRET, CORS_ORIGINS, SMTP_HOST, SMTP_PORT, SMTP_USERNAME,
     SMTP_PASSWORD, SMTP_FROM, SMTP_DEFAULT_TO, SMTP_USE_TLS, SMTP_TIMEOUT,
-    APP_NAME, UPLOAD_DIR, RESEND_API_KEY,
+    APP_NAME, UPLOAD_DIR, RESEND_API_KEY, SUPERADMIN_SECRET,
+    SUPERADMIN_USERNAME, SUPERADMIN_PASSWORD,
 )
 from models import *
 
@@ -67,16 +68,26 @@ def initialize_database():
         print(f"Database startup initialization failed: {type(error).__name__}", flush=True)
 
 def seed_defaults():
-    """Create the default categories and, only on a brand-new database, the
-    admin and manager accounts. Never overwrites existing data."""
+    """Seed the first boutique + its admin/manager only on a completely empty database.
+    For every subsequent boutique, use POST /api/register instead."""
     with Session.begin() as s:
-        if not s.query(Category).count():
-            s.add_all([Category(name=n) for n in DEFAULT_CATEGORIES])
-        if not s.query(User).count():
-            s.add_all([
-                User(username=ADMIN_USERNAME, role="admin", password_hash=hash_pw(ADMIN_PASSWORD)),
-                User(username=MANAGER_USERNAME, role="manager", password_hash=hash_pw(MANAGER_PASSWORD)),
-            ])
+        # Seed platform superadmin if none exists yet
+        if not s.query(SuperAdmin).count() and SUPERADMIN_USERNAME and SUPERADMIN_PASSWORD:
+            s.add(SuperAdmin(username=SUPERADMIN_USERNAME, password_hash=hash_pw(SUPERADMIN_PASSWORD)))
+        if s.query(Boutique).count():
+            return  # boutiques already exist; don't overwrite tenant data
+        slug = re.sub(r"[^a-z0-9]+", "-", APP_NAME.lower()).strip("-") or "ubwiza"
+        b = Boutique(name=APP_NAME, slug=slug, owner_email="")
+        s.add(b); s.flush()
+        admin_role   = Role(boutique_id=b.id, name="admin")
+        manager_role = Role(boutique_id=b.id, name="manager")
+        s.add_all([admin_role, manager_role]); s.flush()
+        s.add_all([Category(name=n, boutique_id=b.id) for n in DEFAULT_CATEGORIES])
+        from config import ADMIN_USERNAME, ADMIN_PASSWORD, MANAGER_USERNAME, MANAGER_PASSWORD
+        s.add_all([
+            User(boutique_id=b.id, username=ADMIN_USERNAME,   role="admin",   role_id=admin_role.id,   password_hash=hash_pw(ADMIN_PASSWORD)),
+            User(boutique_id=b.id, username=MANAGER_USERNAME, role="manager", role_id=manager_role.id, password_hash=hash_pw(MANAGER_PASSWORD)),
+        ])
 
 @app.get("/api/health")
 def health():
@@ -84,45 +95,200 @@ def health():
         with Session() as s:
             return {
                 "database": "ok",
+                "boutiques": s.query(Boutique).count(),
                 "users": s.query(User).count(),
             }
     except Exception as error:
         raise HTTPException(503, f"Database unavailable: {type(error).__name__}")
 
 def user(authorization: str = Header(""), s=Depends(db, scope="function")):
+    """Verify the bearer token and return the User ORM row (which carries boutique_id)."""
     try:
         uid, exp, sig = authorization.removeprefix("Bearer ").split(".")
         assert hmac.compare_digest(sig, sign(f"{uid}.{exp}")) and int(exp) > time.time()
-        u = s.get(User, int(uid)); assert u.active
+        u = s.get(User, int(uid)); assert u and u.active
         return u
     except Exception: fail("Please sign in", 401)
+
 def admin(u=Depends(user)):
     if u.role != "admin": fail("Admin only", 403)
     return u
 
+# ---------------------------------------------------------------------------
+# Boutique registration (create a new tenant)
+# ---------------------------------------------------------------------------
+def _slugify(text):
+    return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+
+@app.post("/api/register")
+def register_boutique(b: dict, s=Depends(db, scope="function")):
+    """
+    Create a new boutique plus its first admin account.
+    Protected by SUPERADMIN_SECRET so random users can't sign up.
+    Set SUPERADMIN_SECRET="" in .env to disable self-registration entirely.
+    """
+    if not SUPERADMIN_SECRET:
+        fail("Self-registration is disabled on this server", 403)
+    if b.get("superadminSecret") != SUPERADMIN_SECRET:
+        fail("Invalid registration secret", 403)
+    bname = (b.get("boutiqueName") or "").strip()
+    if not bname: fail("Boutique name required")
+    uname = (b.get("username") or "").strip()
+    pw    = b.get("password", "")
+    email = (b.get("email") or "").strip()
+    if not uname: fail("Username required")
+    if not pw or len(pw) < 8: fail("Password must be at least 8 characters")
+    slug = _slugify(bname) or uuid.uuid4().hex[:8]
+    # make slug unique
+    base_slug, counter = slug, 1
+    while s.query(Boutique).filter_by(slug=slug).first():
+        slug = f"{base_slug}-{counter}"; counter += 1
+    if s.query(Boutique).filter_by(name=bname).first():
+        fail("A boutique with that name already exists")
+    bout = Boutique(name=bname, slug=slug, owner_email=email)
+    s.add(bout); s.flush()
+    s.add_all([Category(name=n, boutique_id=bout.id) for n in DEFAULT_CATEGORIES])
+    admin_role   = Role(boutique_id=bout.id, name="admin")
+    manager_role = Role(boutique_id=bout.id, name="manager")
+    s.add_all([admin_role, manager_role]); s.flush()
+    s.add(User(boutique_id=bout.id, username=uname, role="admin", role_id=admin_role.id, password_hash=hash_pw(pw)))
+    return {"boutiqueName": bname, "slug": slug, "username": uname}
+
 @app.post("/api/login")
 def login(b: dict, s=Depends(db, scope="function")):
-    u = s.query(User).filter_by(username=b.get("username"), active=True).first()
+    # Accept boutique_slug to disambiguate users with the same username across boutiques.
+    # If omitted, falls back to a global match (fine when usernames are globally unique).
+    slug = (b.get("boutiqueSlug") or "").strip()
+    q = s.query(User).filter_by(username=b.get("username"), active=True)
+    if slug:
+        bout = s.query(Boutique).filter_by(slug=slug, active=True).first()
+        if not bout: fail("Boutique not found", 404)
+        q = q.filter_by(boutique_id=bout.id)
+    u = q.first()
     if not u or not hmac.compare_digest(u.password_hash, hash_pw(b.get("password", ""), u.password_hash.split("$")[0])):
         fail("Wrong username or password", 401)
+    bout = s.get(Boutique, u.boutique_id)
     t = f"{u.id}.{int(time.time()) + 43200}"
-    return {"token": f"{t}.{sign(t)}", "username": u.username, "role": u.role}
+    return {
+        "token": f"{t}.{sign(t)}",
+        "username": u.username,
+        "role": u.role,
+        "roleId": u.role_id,
+        "boutiqueName": bout.name if bout else "",
+        "boutiqueSlug": bout.slug if bout else "",
+    }
+
+@app.get("/api/roles")
+def list_roles(s=Depends(db, scope="function"), u=Depends(user)):
+    """Return the roles defined for this boutique."""
+    return [{"id": r.id, "name": r.name}
+            for r in s.query(Role).filter_by(boutique_id=u.boutique_id).order_by(Role.name)]
 
 @app.get("/api/users")
-def users(s=Depends(db, scope="function"), _=Depends(admin)):
-    return [{"id": u.id, "username": u.username, "role": u.role, "active": u.active} for u in s.query(User)]
+def users(s=Depends(db, scope="function"), u=Depends(admin)):
+    return [
+        {"id": x.id, "username": x.username, "role": x.role, "roleId": x.role_id, "active": x.active}
+        for x in s.query(User).filter_by(boutique_id=u.boutique_id)
+    ]
+
 @app.post("/api/users")
 def save_user(b: dict, s=Depends(db, scope="function"), me=Depends(admin)):
     name, pw = b.get("username", "").strip(), b.get("password", "")
-    u = s.query(User).filter_by(username=name).first()
+    u = s.query(User).filter_by(boutique_id=me.boutique_id, username=name).first()
     if not name or (pw and len(pw) < 8) or (not u and not pw): fail("Username and password (8+ characters) required")
     if u and u.id == me.id and (b.get("role") != "admin" or not b.get("active", True)): fail("You cannot demote or disable yourself")
-    if not u: u = User(username=name); s.add(u)
-    u.role = "admin" if b.get("role") == "admin" else "manager"; u.active = b.get("active", True)
+    if not u: u = User(boutique_id=me.boutique_id, username=name); s.add(u)
+    # Resolve role: accept either a roleId (int) or a role name string
+    role_name = "admin" if b.get("role") == "admin" else "manager"
+    if b.get("roleId"):
+        role_row = s.query(Role).filter_by(boutique_id=me.boutique_id, id=int(b["roleId"])).first()
+        if role_row:
+            role_name = role_row.name
+            u.role_id = role_row.id
+    else:
+        role_row = s.query(Role).filter_by(boutique_id=me.boutique_id, name=role_name).first()
+        u.role_id = role_row.id if role_row else None
+    u.role = role_name
+    u.active = b.get("active", True)
     if pw: u.password_hash = hash_pw(pw)
     return {}
 
-def camel(k): return re.sub(r"_(\w)", lambda m: m[1].upper(), k)
+# ---------------------------------------------------------------------------
+# SuperAdmin routes — platform-level, not boutique-scoped
+# ---------------------------------------------------------------------------
+def _sign_superadmin(sa_id: int) -> str:
+    t = f"sa:{sa_id}.{int(time.time()) + 43200}"
+    return f"{t}.{sign(t)}"
+
+def superadmin_user(authorization: str = Header(""), s=Depends(db, scope="function")):
+    """Verify a superadmin bearer token."""
+    try:
+        raw = authorization.removeprefix("Bearer ")
+        prefix, exp, sig = raw.rsplit(".", 2)
+        assert raw.startswith("sa:")
+        assert hmac.compare_digest(sig, sign(f"{prefix}.{exp}")) and int(exp) > time.time()
+        sa_id = int(prefix.split(":")[1].split(".")[0])
+        sa = s.get(SuperAdmin, sa_id); assert sa and sa.active
+        return sa
+    except Exception: fail("Superadmin sign-in required", 401)
+
+@app.post("/api/superadmin/login")
+def superadmin_login(b: dict, s=Depends(db, scope="function")):
+    """Platform-level login — returns a token scoped to no boutique."""
+    sa = s.query(SuperAdmin).filter_by(username=b.get("username"), active=True).first()
+    if not sa or not hmac.compare_digest(sa.password_hash, hash_pw(b.get("password", ""), sa.password_hash.split("$")[0])):
+        fail("Wrong username or password", 401)
+    return {
+        "token": _sign_superadmin(sa.id),
+        "username": sa.username,
+        "role": "superadmin",
+        "boutiqueName": "",
+        "boutiqueSlug": "",
+    }
+
+@app.get("/api/superadmin/boutiques")
+def superadmin_boutiques(s=Depends(db, scope="function"), _=Depends(superadmin_user)):
+    """List all registered boutiques with their user counts."""
+    result = []
+    for b in s.query(Boutique).order_by(Boutique.created_at.desc()):
+        user_count = s.query(User).filter_by(boutique_id=b.id).count()
+        result.append({
+            "id": b.id, "name": b.name, "slug": b.slug,
+            "ownerEmail": b.owner_email, "active": b.active,
+            "userCount": user_count, "createdAt": b.created_at,
+        })
+    return result
+
+@app.post("/api/superadmin/boutiques/{id}/toggle")
+def superadmin_toggle_boutique(id: int, s=Depends(db, scope="function"), _=Depends(superadmin_user)):
+    """Enable or disable a boutique (blocks all logins from that tenant)."""
+    b = s.get(Boutique, id) or fail("Boutique not found", 404)
+    b.active = not b.active
+    return {"id": b.id, "name": b.name, "active": b.active}
+
+@app.post("/api/superadmin/register")
+def superadmin_register_boutique(b: dict, s=Depends(db, scope="function"), _=Depends(superadmin_user)):
+    """Create a boutique directly — no SUPERADMIN_SECRET needed (token auth instead)."""
+    bname = (b.get("boutiqueName") or "").strip()
+    if not bname: fail("Boutique name required")
+    uname = (b.get("username") or "").strip()
+    pw    = b.get("password", "")
+    email = (b.get("email") or "").strip()
+    if not uname: fail("Username required")
+    if not pw or len(pw) < 8: fail("Password must be at least 8 characters")
+    slug = _slugify(bname) or uuid.uuid4().hex[:8]
+    base_slug, counter = slug, 1
+    while s.query(Boutique).filter_by(slug=slug).first():
+        slug = f"{base_slug}-{counter}"; counter += 1
+    if s.query(Boutique).filter_by(name=bname).first(): fail("Boutique name already taken")
+    bout = Boutique(name=bname, slug=slug, owner_email=email)
+    s.add(bout); s.flush()
+    s.add_all([Category(name=n, boutique_id=bout.id) for n in DEFAULT_CATEGORIES])
+    admin_role   = Role(boutique_id=bout.id, name="admin")
+    manager_role = Role(boutique_id=bout.id, name="manager")
+    s.add_all([admin_role, manager_role]); s.flush()
+    s.add(User(boutique_id=bout.id, username=uname, role="admin", role_id=admin_role.id, password_hash=hash_pw(pw)))
+    return {"boutiqueName": bname, "slug": slug, "username": uname}
 def row(o): return {camel(c.name): getattr(o, c.name) for c in o.__table__.columns}
 def image(v):
     m = re.match(r"data:image/(jpeg|png|webp);base64,(.+)", v or "")
@@ -137,16 +303,19 @@ def num(v, low=0):
     except ValueError: fail("Invalid number")
     if n < low: fail(f"Number must be at least {low}")
     return n
-def get(s, model, id):
-    return s.query(model).filter_by(id=id).with_for_update().first() or fail("Not found", 404)
+def get(s, model, id, bid=None):
+    q = s.query(model).filter_by(id=id)
+    if bid is not None: q = q.filter_by(boutique_id=bid)
+    return q.with_for_update().first() or fail("Not found", 404)
 def move(s, u, p, qty, kind, note):
     if p.stock_quantity + qty < 0: fail(f"Not enough stock for {p.name}")
     p.stock_quantity += qty
-    s.add(Movement(product_id=p.id, change_amount=qty, movement_type=kind, note=note[:255], user_id=u.id))
+    s.add(Movement(boutique_id=u.boutique_id, product_id=p.id, change_amount=qty, movement_type=kind, note=note[:255], user_id=u.id))
 def create(s, u, b, qty, note):
+    bid = u.boutique_id
     sku = (b.get("sku") or "").strip() or f"{b.get('category','ITM')[:3].upper()}-{uuid.uuid4().hex[:6].upper()}"
-    if s.query(Product).filter_by(sku=sku).first(): fail("SKU already exists")
-    p = Product(sku=sku, stock_quantity=0, image_url=image(b.get("imageUrl")),
+    if s.query(Product).filter_by(boutique_id=bid, sku=sku).first(): fail("SKU already exists")
+    p = Product(boutique_id=bid, sku=sku, stock_quantity=0, image_url=image(b.get("imageUrl")),
         **{k: b.get(k) or "" for k in ("name","category","size","color")},
         cost_price=num(b.get("costPrice")), selling_price=num(b.get("sellingPrice")), low_stock_threshold=num(b.get("lowStockThreshold", 2)))
     s.add(p); s.flush()
@@ -155,15 +324,16 @@ def create(s, u, b, qty, note):
 
 @app.get("/api/state")
 def state(s=Depends(db, scope="function"), u=Depends(user)):
+    bid = u.boutique_id
     now = datetime.now()
-    prods = {p.id: p for p in s.query(Product).order_by(Product.id.desc())}
+    bout = s.get(Boutique, bid)
+    prods = {p.id: p for p in s.query(Product).filter_by(boutique_id=bid).order_by(Product.id.desc())}
     items, sold, last = {}, {}, {}
-    txns = s.query(Transaction).order_by(Transaction.id.desc()).all()
+    txns = s.query(Transaction).filter_by(boutique_id=bid).order_by(Transaction.id.desc()).all()
     if u.role != "admin":
-        # Sellers only ever see receipts they rang up themselves.
         txns = [t for t in txns if t.user_id == u.id]
     dates = {t.id: t.created_at for t in txns}
-    for i in s.query(Item):
+    for i in s.query(Item).join(Transaction, Item.transaction_id == Transaction.id).filter(Transaction.boutique_id == bid):
         if i.transaction_id not in dates:
             continue
         p, d = prods[i.product_id], dates[i.transaction_id]
@@ -174,17 +344,19 @@ def state(s=Depends(db, scope="function"), u=Depends(user)):
     def product_row(p):
         data = row(p)
         if u.role != "admin":
-            data.pop("costPrice", None)  # purchase cost is admin-only information
+            data.pop("costPrice", None)
         return data
     result = {
         "role": u.role,
-        "categories": [{"id": c.id, "name": c.name} for c in s.query(Category).order_by(Category.name)],
+        "boutiqueName": bout.name if bout else "",
+        "boutiqueSlug": bout.slug if bout else "",
+        "categories": [{"id": c.id, "name": c.name} for c in s.query(Category).filter_by(boutique_id=bid).order_by(Category.name)],
         "products": [{**product_row(p), "salesVelocity": sold.get(p.id, 0) / 14,
             "daysSinceLastSale": (now - last.get(p.id, p.created_at)).days} for p in prods.values()],
         "transactions": [{"id": t.receipt_code, "date": t.created_at, "items": items.get(t.id, []), "subtotal": t.subtotal,
             "discount": t.discount, "total": t.total_amount, "paymentMethod": t.payment_method} for t in txns],
-        "requests": [{**row(r), "count": r.request_count} for r in s.query(Request).order_by(Request.request_count.desc())],
-        "marketList": [row(m) for m in s.query(Market).order_by(Market.id.desc())]}
+        "requests": [{**row(r), "count": r.request_count} for r in s.query(Request).filter_by(boutique_id=bid).order_by(Request.request_count.desc())],
+        "marketList": [row(m) for m in s.query(Market).filter_by(boutique_id=bid).order_by(Market.id.desc())]}
     rows = result["marketList"]
     result["marketSummary"] = {
         "proposedCount": sum(1 for m in rows if m["status"] == "PROPOSED"),
@@ -195,15 +367,17 @@ def state(s=Depends(db, scope="function"), u=Depends(user)):
     }
     if u.role == "admin":
         result["movements"] = [{**row(m), "type": m.movement_type, "productName": prods[m.product_id].name,
-            "productImage": prods[m.product_id].image_url} for m in s.query(Movement).order_by(Movement.id.desc())]
+            "productImage": prods[m.product_id].image_url} for m in s.query(Movement).filter_by(boutique_id=bid).order_by(Movement.id.desc())]
     return result
 
-def _apply_product_update(s, p, b):
+def _apply_product_update(s, p, b, bid=None):
     """Shared field-update logic for PUT /api/products/{id} and the sync queue."""
     name = (b.get("name") or p.name).strip()
     if not name: fail("Name required")
     sku = (b.get("sku") or "").strip() or p.sku
-    if s.query(Product).filter(Product.sku == sku, Product.id != p.id).first(): fail("SKU already exists")
+    clash_q = s.query(Product).filter(Product.sku == sku, Product.id != p.id)
+    if bid: clash_q = clash_q.filter_by(boutique_id=bid)
+    if clash_q.first(): fail("SKU already exists")
     p.name, p.sku = name, sku
     for field, key in (("category", "category"), ("size", "size"), ("color", "color")):
         setattr(p, field, (b.get(key) or "") or getattr(p, field))
@@ -217,12 +391,12 @@ def add_product(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
     if not b.get("name", "").strip(): fail("Name required")
     create(s, u, b, num(b.get("stockQuantity")), "Initial product registration"); return {}
 @app.put("/api/products/{id}")
-def update_product(id: int, b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
-    _apply_product_update(s, get(s, Product, id), b)
+def update_product(id: int, b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
+    _apply_product_update(s, get(s, Product, id, u.boutique_id), b, u.boutique_id)
     return {}
 @app.delete("/api/products/{id}")
-def delete_product(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
-    p = get(s, Product, id)
+def delete_product(id: int, s=Depends(db, scope="function"), u=Depends(admin)):
+    p = get(s, Product, id, u.boutique_id)
     for model, label in ((Item, "sales"), (Movement, "stock history"), (Market, "market list entries")):
         if s.query(model).filter_by(product_id=p.id).first(): fail(f"Product has {label} and cannot be deleted")
     s.delete(p); return {}
@@ -230,15 +404,15 @@ def delete_product(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
 def stock(id: int, b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     kind, qty = b.get("type"), num(b.get("qty"), 1)
     if kind not in ("RESTOCK", "RETURN", "DAMAGE"): fail("Invalid type")
-    move(s, u, get(s, Product, id), -qty if kind == "DAMAGE" else qty, kind, b.get("note") or kind.title()); return {}
+    move(s, u, get(s, Product, id, u.boutique_id), -qty if kind == "DAMAGE" else qty, kind, b.get("note") or kind.title()); return {}
 def _record_sale(s, u, b):
-    """Create a transaction plus its items and stock movements. Shared by
-    POST /api/sales and the offline sync queue."""
+    """Create a transaction plus its items and stock movements."""
     if not b.get("items"): fail("Cart is empty")
-    t = Transaction(receipt_code="TXN-" + uuid.uuid4().hex[:8].upper(), payment_method=b.get("paymentMethod", "Cash"), user_id=u.id)
+    t = Transaction(boutique_id=u.boutique_id, receipt_code="TXN-" + uuid.uuid4().hex[:8].upper(),
+                    payment_method=b.get("paymentMethod", "Cash"), user_id=u.id)
     s.add(t); s.flush(); sub = 0
     for c in sorted(b["items"], key=lambda c: c["productId"]):
-        p, q, price = get(s, Product, c["productId"]), num(c["qty"], 1), num(c["unitPrice"])
+        p, q, price = get(s, Product, c["productId"], u.boutique_id), num(c["qty"], 1), num(c["unitPrice"])
         s.add(Item(transaction_id=t.id, product_id=p.id, quantity=q, original_price=p.selling_price, unit_price_at_sale=price))
         move(s, u, p, -q, "SALE", f"Receipt {t.receipt_code}"); sub += q * price
     t.subtotal, t.discount = sub, min(num(b.get("discount")), sub)
@@ -260,6 +434,7 @@ def _sync_product_id(temp_ids, raw):
     return temp_ids.get(pid, pid)
 
 def _apply_sync_operation(s, u, action, p, temp_ids):
+    bid = u.boutique_id
     if action == "CREATE_SALE":
         body = {**p, "items": [{**c, "productId": _sync_product_id(temp_ids, c.get("productId"))}
                                for c in p.get("items", [])]}
@@ -271,26 +446,23 @@ def _apply_sync_operation(s, u, action, p, temp_ids):
         return {"productId": created.id}
     if action == "UPDATE_PRODUCT":
         if u.role != "admin": fail("Admin only", 403)
-        _apply_product_update(s, get(s, Product, _sync_product_id(temp_ids, p.get("id") or p.get("productId"))), p)
+        _apply_product_update(s, get(s, Product, _sync_product_id(temp_ids, p.get("id") or p.get("productId")), bid), p, bid)
         return {}
     if action == "ADJUST_STOCK":
         if u.role != "admin": fail("Admin only", 403)
         kind, qty = p.get("type"), num(p.get("qty"), 1)
         if kind not in ("RESTOCK", "RETURN", "DAMAGE"): fail("Invalid type")
-        target = get(s, Product, _sync_product_id(temp_ids, p.get("id") or p.get("productId")))
+        target = get(s, Product, _sync_product_id(temp_ids, p.get("id") or p.get("productId")), bid)
         move(s, u, target, -qty if kind == "DAMAGE" else qty, kind, p.get("note") or kind.title())
         return {}
     fail(f"Unsupported sync action: {action}")
 
 @app.post("/api/sync")
 def sync(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
-    """Replay queued offline operations in one transaction. Every operation
-    carries an idempotency key: keys already stored in processed_sync_keys are
-    skipped, so a retried sync batch can never double-deduct stock."""
     raw = b.get("operations")
     if not isinstance(raw, list): fail("operations must be a list")
     ops = sorted((o for o in raw if isinstance(o, dict)), key=lambda o: o.get("timestamp") or 0)
-    known = {k.idempotency_key for k in s.query(SyncKey)}
+    known = {k.idempotency_key for k in s.query(SyncKey).filter_by(boutique_id=u.boutique_id)}
     synced, skipped, failed, temp_ids = [], [], [], {}
     for o in ops:
         key, action, payload = (o.get("idempotencyKey") or "").strip(), o.get("actionType"), o.get("payload") or {}
@@ -299,32 +471,29 @@ def sync(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
         if key in known:
             skipped.append(key); continue
         try:
-            # A savepoint per operation keeps one bad item from poisoning the
-            # rest of the batch; the final commit is still a single transaction.
             with s.begin_nested():
                 result = _apply_sync_operation(s, u, action, payload, temp_ids)
-                s.add(SyncKey(idempotency_key=key, action_type=action, user_id=u.id))
+                s.add(SyncKey(idempotency_key=key, action_type=action, boutique_id=u.boutique_id, user_id=u.id))
                 s.flush()
             known.add(key)
             synced.append({"idempotencyKey": key, **(result or {})})
         except HTTPException as e:
             failed.append({"idempotencyKey": key, "error": str(e.detail)}); continue
         except IntegrityError:
-            # Unique constraint raced with a concurrent sync of the same key.
             skipped.append(key); continue
     catalog = []
-    for p in s.query(Product).order_by(Product.id.desc()):
+    for p in s.query(Product).filter_by(boutique_id=u.boutique_id).order_by(Product.id.desc()):
         data = row(p)
         if u.role != "admin": data.pop("costPrice", None)
         catalog.append(data)
     return {"synced": synced, "skipped": skipped, "failed": failed, "products": catalog}
 
 @app.post("/api/requests")
-def add_request(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
-    s.add(Request(**{k: b.get(k) or "" for k in ("name","category","variant","note")}, image_url=image(b.get("imageUrl")))); return {}
+def add_request(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    s.add(Request(boutique_id=u.boutique_id, **{k: b.get(k) or "" for k in ("name","category","variant","note")}, image_url=image(b.get("imageUrl")))); return {}
 @app.post("/api/requests/{id}/{action}")
 def act_request(id: int, action: str, s=Depends(db, scope="function"), u=Depends(user)):
-    r = get(s, Request, id)
+    r = get(s, Request, id, u.boutique_id)
     if action == "plus":
         r.request_count += 1
         return {}
@@ -333,19 +502,20 @@ def act_request(id: int, action: str, s=Depends(db, scope="function"), u=Depends
         r.sent_to_market = True
         size, _, color = (r.variant or "").partition("•")
         q = max(2, r.request_count)
-        s.add(Market(name=r.name, category=r.category, size=size.strip(), color=color.strip(), is_new_item=True,
+        s.add(Market(boutique_id=u.boutique_id, name=r.name, category=r.category, size=size.strip(), color=color.strip(), is_new_item=True,
             planned_qty=q, planned_cost=0, actual_qty=q, image_url=r.image_url, status="PROPOSED", note=f"Customer requests: {r.request_count}"))
     return {}
 @app.delete("/api/requests/{id}")
-def delete_request(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
-    s.delete(get(s, Request, id)); return {}
+def delete_request(id: int, s=Depends(db, scope="function"), u=Depends(admin)):
+    s.delete(get(s, Request, id, u.boutique_id)); return {}
+
 @app.post("/api/market")
 def add_market(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
-    # Managers and admins propose items; an admin approval makes them official.
+    bid = u.boutique_id
     q = num(b.get("plannedQty", 5), 1)
     if b.get("productId"):
-        p = get(s, Product, b["productId"])
-        if s.query(Market).filter_by(product_id=p.id, status="PROPOSED").first(): fail("Already proposed for the Market List")
+        p = get(s, Product, b["productId"], bid)
+        if s.query(Market).filter_by(boutique_id=bid, product_id=p.id, status="PROPOSED").first(): fail("Already proposed for the Market List")
         d = {k: getattr(p, k) for k in ("name","category","size","color","selling_price","image_url")}
         d.update(product_id=p.id, planned_cost=p.cost_price, unit_cost=p.cost_price)
     else:
@@ -353,41 +523,34 @@ def add_market(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
         est = num(b.get("unitCost"))
         d = {k: b.get(k) or "" for k in ("name","category","size","color")}
         d.update(is_new_item=True, planned_cost=est, unit_cost=est, selling_price=num(b.get("sellingPrice")))
-    s.add(Market(**d, planned_qty=q, actual_qty=q, status="PROPOSED", note=b.get("note") or "")); return {}
+    s.add(Market(boutique_id=bid, **d, planned_qty=q, actual_qty=q, status="PROPOSED", note=b.get("note") or "")); return {}
+
 @app.post("/api/market/approve")
-def approve(b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
-    # Approval puts proposed items on the official list; stock is only changed
-    # later, when an admin finalizes the recorded purchases.
+def approve(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     for x in b.get("items", []):
-        m = get(s, Market, x.get("id") if isinstance(x, dict) else x)
+        m = get(s, Market, x.get("id") if isinstance(x, dict) else x, u.boutique_id)
         if m.status != "PROPOSED": continue
-        if isinstance(x, dict) and x.get("unitCost") is not None:
-            m.planned_cost = num(x.get("unitCost"))
-        if isinstance(x, dict) and x.get("plannedQty") is not None:
-            m.planned_qty = num(x.get("plannedQty"), 1)
+        if isinstance(x, dict) and x.get("unitCost") is not None: m.planned_cost = num(x.get("unitCost"))
+        if isinstance(x, dict) and x.get("plannedQty") is not None: m.planned_qty = num(x.get("plannedQty"), 1)
         m.status, m.approved_at = "APPROVED", datetime.now()
     return {}
 @app.post("/api/market/outcome")
-def market_outcome(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
-    # The manager records what really happened at the market for an approved item.
-    m = get(s, Market, b.get("id"))
+def market_outcome(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    m = get(s, Market, b.get("id"), u.boutique_id)
     if m.status != "APPROVED": fail("Only approved list items can be recorded")
     outcome = b.get("outcome")
     if "actualQty" in b: m.actual_qty = num(b.get("actualQty"), 1)
     if "unitCost" in b: m.unit_cost = num(b.get("unitCost"))
-    if outcome == "bought":
-        m.status = "PURCHASED"
-    elif outcome == "missed":
-        m.status = "MISSED"
-    else:
-        fail("Outcome must be 'bought' or 'missed'")
+    if outcome == "bought": m.status = "PURCHASED"
+    elif outcome == "missed": m.status = "MISSED"
+    else: fail("Outcome must be 'bought' or 'missed'")
     if b.get("note"): m.note = (b.get("note") or "")[:255]
     return {}
 @app.post("/api/market/offlist")
-def market_offlist(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
-    # Items bought at the market that were never on the approved list.
+def market_offlist(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    bid = u.boutique_id
     if b.get("productId"):
-        p = get(s, Product, b["productId"])
+        p = get(s, Product, b["productId"], bid)
         d = {k: getattr(p, k) for k in ("name","category","size","color","image_url")}
         d.update(product_id=p.id, selling_price=p.selling_price)
     else:
@@ -395,51 +558,54 @@ def market_offlist(b: dict, s=Depends(db, scope="function"), _=Depends(user)):
         d = {k: b.get(k) or "" for k in ("name","category","size","color")}
         d.update(is_new_item=True, selling_price=num(b.get("sellingPrice")))
     q, cost = num(b.get("qty"), 1), num(b.get("unitCost"))
-    s.add(Market(**d, planned_qty=0, planned_cost=0, actual_qty=q, unit_cost=cost, status="PURCHASED",
+    s.add(Market(boutique_id=bid, **d, planned_qty=0, planned_cost=0, actual_qty=q, unit_cost=cost, status="PURCHASED",
         note=(b.get("note") or "Bought at market (not on the list)")[:255])); return {}
 @app.post("/api/market/finalize")
 def finalize(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
-    # Applies recorded purchases to inventory; admin-controlled stock change.
+    bid = u.boutique_id
     targets = b.get("items")
-    rows = [get(s, Market, x.get("id") if isinstance(x, dict) else x) for x in targets] if targets \
-        else s.query(Market).filter_by(status="PURCHASED").all()
+    rows = [get(s, Market, x.get("id") if isinstance(x, dict) else x, bid) for x in targets] if targets \
+        else s.query(Market).filter_by(boutique_id=bid, status="PURCHASED").all()
     for m in rows:
         if m.status != "PURCHASED": continue
         q, cost = m.actual_qty, m.unit_cost
         if m.product_id:
-            p = get(s, Product, m.product_id)
+            p = get(s, Product, m.product_id, bid)
             if cost: p.cost_price = cost
             move(s, u, p, q, "RESTOCK", "Market purchase recorded")
         else:
             create(s, u, {**row(m), "costPrice": cost, "sellingPrice": m.selling_price or round((cost or 0) * 1.5), "lowStockThreshold": 2}, q, "New item from Market List")
         m.status = "RESTOCKED"
     return {}
+
 @app.delete("/api/transactions/{id}")
 def delete_transaction(id: str, s=Depends(db, scope="function"), u=Depends(admin)):
-    t = s.query(Transaction).filter_by(receipt_code=id).first() or fail("Not found", 404)
+    t = s.query(Transaction).filter_by(boutique_id=u.boutique_id, receipt_code=id).first() or fail("Not found", 404)
     for i in s.query(Item).filter_by(transaction_id=t.id).all():
         if s.get(Product, i.product_id):
             move(s, u, s.get(Product, i.product_id), i.quantity, "RETURN", f"Receipt {t.receipt_code} deleted")
         s.delete(i)
     s.delete(t); return {}
 @app.delete("/api/market/{id}")
-def remove(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
-    s.delete(get(s, Market, id)); return {}
+def remove(id: int, s=Depends(db, scope="function"), u=Depends(admin)):
+    s.delete(get(s, Market, id, u.boutique_id)); return {}
 
 @app.get("/api/categories")
-def list_categories(s=Depends(db, scope="function"), _=Depends(user)):
-    return [{"id": c.id, "name": c.name} for c in s.query(Category).order_by(Category.name)]
+def list_categories(s=Depends(db, scope="function"), u=Depends(user)):
+    return [{"id": c.id, "name": c.name} for c in s.query(Category).filter_by(boutique_id=u.boutique_id).order_by(Category.name)]
 @app.post("/api/categories")
-def add_category(b: dict, s=Depends(db, scope="function"), _=Depends(admin)):
+def add_category(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
     name = (b.get("name") or "").strip()
     if not name or len(name) > 40: fail("Category name (1-40 characters) required")
-    if s.query(Category).filter_by(name=name).first(): fail("Category already exists")
-    s.add(Category(name=name)); return {}
+    if s.query(Category).filter_by(boutique_id=u.boutique_id, name=name).first(): fail("Category already exists")
+    s.add(Category(boutique_id=u.boutique_id, name=name)); return {}
 @app.delete("/api/categories/{id}")
-def delete_category(id: int, s=Depends(db, scope="function"), _=Depends(admin)):
-    c = get(s, Category, id)
-    used = s.query(Product).filter_by(category=c.name).first() or s.query(Request).filter_by(category=c.name).first() \
-        or s.query(Market).filter_by(category=c.name).first()
+def delete_category(id: int, s=Depends(db, scope="function"), u=Depends(admin)):
+    bid = u.boutique_id
+    c = get(s, Category, id, bid)
+    used = s.query(Product).filter_by(boutique_id=bid, category=c.name).first() \
+        or s.query(Request).filter_by(boutique_id=bid, category=c.name).first() \
+        or s.query(Market).filter_by(boutique_id=bid, category=c.name).first()
     if used: fail("Category is used by existing products, requests, or market items")
     s.delete(c); return {}
 
@@ -681,15 +847,15 @@ def email_report(b: dict, s=Depends(db, scope="function"), u=Depends(admin)):
             return (now - d).days <= 7
         return d.year == now.year and d.month == now.month
 
-    txns = s.query(Transaction).order_by(Transaction.id.desc()).all()
+    txns = s.query(Transaction).filter_by(boutique_id=u.boutique_id).order_by(Transaction.id.desc()).all()
     filtered = [t for t in txns if in_period(t.created_at)]
     revenue = sum(t.total_amount for t in filtered)
-    all_items = s.query(Item).all()
+    all_items = s.query(Item).join(Transaction, Item.transaction_id == Transaction.id).filter(Transaction.boutique_id == u.boutique_id).all()
     filtered_ids = {t.id for t in filtered}
     items_sold = sum(i.quantity for i in all_items if i.transaction_id in filtered_ids)
-    movements = s.query(Movement).order_by(Movement.id.desc()).all()
+    movements = s.query(Movement).filter_by(boutique_id=u.boutique_id).order_by(Movement.id.desc()).all()
     filtered_movements = [m for m in movements if in_period(m.created_at)]
-    products = s.query(Product).order_by(Product.name).all()
+    products = s.query(Product).filter_by(boutique_id=u.boutique_id).order_by(Product.name).all()
     low_stock = [p for p in products if p.stock_quantity <= p.low_stock_threshold]
 
     period_label = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly", "all": "General"}[period]
