@@ -241,32 +241,61 @@ def change_password(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
 
 @app.get("/api/users")
 def users(s=Depends(db, scope="function"), u=Depends(admin)):
+    """Return only manager accounts in this boutique (admins manage their own managers)."""
     if not u.boutique_id: fail("Use /api/superadmin/boutiques to manage boutiques", 400)
     return [
         {"id": x.id, "username": x.username, "role": x.role, "roleId": x.role_id, "active": x.active}
-        for x in s.query(User).filter_by(boutique_id=u.boutique_id)
+        for x in s.query(User).filter(
+            User.boutique_id == u.boutique_id,
+            User.role == "manager",
+        ).order_by(User.username)
     ]
 
 @app.post("/api/users")
 def save_user(b: dict, s=Depends(db, scope="function"), me=Depends(admin)):
+    """
+    Boutique admins can only create/edit managers, never other admins.
+    Superadmin (boutique_id=None) is blocked here — handled via /api/superadmin/*.
+    """
+    if not me.boutique_id: fail("Use superadmin routes to manage boutiques", 400)
     name, pw = b.get("username", "").strip(), b.get("password", "")
+    if not name: fail("Username is required")
+    if pw and len(pw) < 8: fail("Password must be at least 8 characters")
+
+    # Admins can only save managers, never promote to admin
+    requested_role = (b.get("role") or "manager").strip().lower()
+    if requested_role not in ("manager",):
+        fail("Boutique admins can only create or edit manager accounts", 403)
+
     u = s.query(User).filter_by(boutique_id=me.boutique_id, username=name).first()
-    if not name or (pw and len(pw) < 8) or (not u and not pw): fail("Username and password (8+ characters) required")
-    if u and u.id == me.id and (b.get("role") != "admin" or not b.get("active", True)): fail("You cannot demote or disable yourself")
-    if not u: u = User(boutique_id=me.boutique_id, username=name); s.add(u)
-    # Resolve role: accept either a roleId (int) or a role name string
-    role_name = "admin" if b.get("role") == "admin" else "manager"
-    if b.get("roleId"):
-        role_row = s.query(Role).filter_by(boutique_id=me.boutique_id, id=int(b["roleId"])).first()
-        if role_row:
-            role_name = role_row.name
-            u.role_id = role_row.id
-    else:
-        role_row = s.query(Role).filter_by(boutique_id=me.boutique_id, name=role_name).first()
-        u.role_id = role_row.id if role_row else None
-    u.role = role_name
-    u.active = b.get("active", True)
-    if pw: u.password_hash = hash_pw(pw)
+    if not u and not pw:
+        fail("Password is required when creating a new account")
+
+    # Prevent editing an existing admin's account through this endpoint
+    if u and u.role == "admin":
+        fail("Admin accounts cannot be edited here", 403)
+
+    if not u:
+        u = User(boutique_id=me.boutique_id, username=name)
+        s.add(u)
+
+    role_row = s.query(Role).filter_by(boutique_id=me.boutique_id, name="manager").first()
+    u.role    = "manager"
+    u.role_id = role_row.id if role_row else None
+    u.active  = bool(b.get("active", True))
+    if pw:
+        u.password_hash = hash_pw(pw)
+    return {}
+
+@app.delete("/api/users/{id}")
+def delete_user(id: int, s=Depends(db, scope="function"), me=Depends(admin)):
+    """Delete a manager account.  Admins and the caller themselves are protected."""
+    if not me.boutique_id: fail("Use superadmin routes", 400)
+    target = s.query(User).filter_by(boutique_id=me.boutique_id, id=id).first()
+    if not target: fail("User not found", 404)
+    if target.role == "admin": fail("Admin accounts cannot be deleted here", 403)
+    if target.id == me.id: fail("You cannot delete your own account")
+    s.delete(target)
     return {}
 
 # ---------------------------------------------------------------------------

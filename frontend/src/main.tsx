@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Store, UserPlus, ArrowLeft, Building2, ToggleLeft, ToggleRight, LogOut, PlusCircle, Shield } from 'lucide-react';
 import Boutique from './Boutique';
@@ -17,9 +17,8 @@ function Root() {
     try { return JSON.parse(sessionStorage.getItem('user') || 'null'); } catch { return null; }
   });
   const [screen, setScreen] = useState<'login' | 'register'>('login');
-  const [showUsers, setShowUsers] = useState(false);
 
-  const logout = () => { sessionStorage.clear(); setUser(null); setShowUsers(false); };
+  const logout = () => { sessionStorage.clear(); setUser(null); };
   const api = useMemo(() => createOfflineApi(logout), []);
 
   const handleLoginSuccess = (u: any) => {
@@ -29,10 +28,8 @@ function Root() {
   };
 
   if (user) {
-    // Superadmin goes to the platform dashboard
     if (user.role === 'superadmin') return <SuperAdminDashboard user={user} onLogout={logout} />;
-    if (showUsers) return <Users api={api} back={() => setShowUsers(false)} />;
-    return <Boutique user={user} api={api} onLogout={logout} onUsers={() => setShowUsers(true)} />;
+    return <Boutique user={user} api={api} onLogout={logout} onUsers={() => {}} />;
   }
   if (screen === 'register') return <RegisterScreen onBack={() => setScreen('login')} onSuccess={() => setScreen('login')} />;
   return <LoginScreen api={api} onSuccess={handleLoginSuccess} onRegister={() => setScreen('register')} />;
@@ -245,41 +242,6 @@ function CreateBoutiqueForm({ token, onSuccess, onCancel }: { token: string; onS
         <button type="button" onClick={onCancel} className={btnOutline}>Cancel</button>
       </div>
     </form>
-  );
-}
-
-// ─── Boutique Users Management ────────────────────────────────────────────────
-function Users({ api, back }: any) {
-  const [list, setList] = useState<any[]>([]);
-  const [msg, setMsg] = useState('');
-  const load = () => api('/users').then(setList).catch((e: any) => setMsg(e.message));
-  useEffect(() => { load(); }, []);
-  const send = async (body: any) => {
-    try { await api('/users', body); setMsg('Account saved'); load(); } catch (e: any) { setMsg(e.message); }
-  };
-  return (
-    <div className="max-w-md mx-auto p-4 space-y-3">
-      <button onClick={back} className="underline text-sm">← Back to shop</button>
-      <h1 className="text-xl font-bold">Accounts</h1>
-      {list.map((u) => (
-        <div key={u.id} className="flex justify-between items-center border-b py-2">
-          <span className="text-sm">{u.username} <span className="text-xs text-slate-500">({u.role})</span>
-            {!u.active && <span className="ml-1 text-xs text-red-500">disabled</span>}
-          </span>
-          <button className="text-xs underline" onClick={() => send({ ...u, active: !u.active })}>
-            {u.active ? 'Disable' : 'Enable'}
-          </button>
-        </div>
-      ))}
-      <form className="space-y-2 pt-2" onSubmit={(e: any) => { e.preventDefault(); send(Object.fromEntries(new FormData(e.target))); }}>
-        <p className="text-xs text-slate-500">Add an account or enter an existing username to reset its password.</p>
-        <input name="username" placeholder="Username" className={box} required />
-        <input name="password" type="password" placeholder="Password (8+ characters)" minLength={8} className={box} required />
-        <select name="role" className={box}><option value="manager">Manager</option><option value="admin">Admin</option></select>
-        <button className={btn}>Save account</button>
-      </form>
-      <p role="status" className="text-sm text-emerald-700">{msg}</p>
-    </div>
   );
 }
 

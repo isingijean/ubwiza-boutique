@@ -618,8 +618,9 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     { id: 'market', label: 'Market List', icon: ClipboardList },
     { id: 'requests', label: 'Requests', icon: MessageSquarePlus },
     { id: 'categories', label: 'Categories', icon: Tags, adminOnly: true },
+    { id: 'team', label: 'Team', icon: UserCircle, adminOnly: true },
     { id: 'history', label: 'Reports', icon: BarChart3, adminOnly: true },
-    { id: 'profile', label: 'My Profile', icon: UserCircle },
+    { id: 'profile', label: 'My Profile', icon: Lock },
   ];
   const visibleNavItems = navItems.filter((item) => isAdmin || !item.adminOnly);
 
@@ -683,7 +684,6 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs text-slate-500">
           <div className="font-semibold text-slate-800 mb-0.5 text-sm">{boutiqueName}</div>
           <div className="font-semibold text-slate-700 mb-1">{user.username} ({user.role})</div>
-          {user.role === 'admin' && <button onClick={onUsers} className="mr-3 underline">Manage accounts</button>}
           <button onClick={() => setActiveTab('profile')} className="mr-3 underline">My profile</button>
           <button onClick={onLogout} className="underline">Sign out</button>
         </div>
@@ -697,7 +697,6 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
         <div className="flex items-center gap-2">
           <SyncStatusIndicator compact />
           <InstallAppButton compact />
-          {user.role === 'admin' && <button onClick={onUsers} className="text-xs underline">Accounts</button>}
           <button
             onClick={() => setActiveTab('profile')}
             className="p-2.5 rounded-xl bg-slate-100 text-slate-700"
@@ -2308,7 +2307,12 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           </div>
         )}
 
-        {/* ==================== 10. MY PROFILE ==================== */}
+        {/* ==================== 10. TEAM (MANAGER MANAGEMENT) ==================== */}
+        {activeTab === 'team' && isAdmin && (
+          <TeamTab api={api} currentUserId={user.id} boutiqueName={boutiqueName} />
+        )}
+
+        {/* ==================== 11. MY PROFILE ==================== */}
         {activeTab === 'profile' && (
           <ProfileTab user={user} api={api} onLogout={onLogout} boutiqueName={boutiqueName} />
         )}
@@ -2693,6 +2697,302 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Team Tab (manager management, admin-only) ───────────────────────────────
+type Manager = { id: number; username: string; role: string; active: boolean };
+
+function TeamTab({ api, currentUserId, boutiqueName }: {
+  api: (path: string, body?: any, method?: string) => Promise<any>;
+  currentUserId: number;
+  boutiqueName: string;
+}) {
+  const [managers, setManagers]       = useState<Manager[]>([]);
+  const [loading,  setLoading]        = useState(true);
+  const [msg,      setMsg]            = useState<{ text: string; ok: boolean } | null>(null);
+  const [form,     setForm]           = useState({ username: '', password: '', confirm: '' });
+  const [editing,  setEditing]        = useState<Manager | null>(null);
+  const [editPw,   setEditPw]         = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<Manager | null>(null);
+  const [saving,   setSaving]         = useState(false);
+
+  const toast = (text: string, ok = true) => {
+    setMsg({ text, ok });
+    setTimeout(() => setMsg(null), 4000);
+  };
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const all: Manager[] = await api('/users');
+      setManagers(all.filter((u) => u.role === 'manager'));
+    } catch (e: any) { toast(e.message, false); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  // ── Add new manager ────────────────────────────────────────────────────────
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (form.password !== form.confirm) { toast('Passwords do not match', false); return; }
+    if (form.password.length < 8) { toast('Password must be at least 8 characters', false); return; }
+    setSaving(true);
+    try {
+      await api('/users', { username: form.username, password: form.password, role: 'manager' });
+      toast(`Manager "${form.username}" added`);
+      setForm({ username: '', password: '', confirm: '' });
+      load();
+    } catch (e: any) { toast(e.message, false); }
+    finally { setSaving(false); }
+  };
+
+  // ── Toggle active/inactive ─────────────────────────────────────────────────
+  const handleToggle = async (m: Manager) => {
+    setSaving(true);
+    try {
+      await api('/users', { username: m.username, active: !m.active, role: 'manager' });
+      toast(`${m.username} ${!m.active ? 'enabled' : 'disabled'}`);
+      load();
+    } catch (e: any) { toast(e.message, false); }
+    finally { setSaving(false); }
+  };
+
+  // ── Save edit (password reset) ─────────────────────────────────────────────
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    if (editPw && editPw.length < 8) { toast('Password must be at least 8 characters', false); return; }
+    setSaving(true);
+    try {
+      const body: any = { username: editing.username, role: 'manager', active: editing.active };
+      if (editPw) body.password = editPw;
+      await api('/users', body);
+      toast(`${editing.username} updated`);
+      setEditing(null); setEditPw('');
+      load();
+    } catch (e: any) { toast(e.message, false); }
+    finally { setSaving(false); }
+  };
+
+  // ── Delete ─────────────────────────────────────────────────────────────────
+  const handleDelete = async (m: Manager) => {
+    setSaving(true);
+    try {
+      await api(`/users/${m.id}`, undefined, 'DELETE');
+      toast(`${m.username} removed`);
+      setConfirmDelete(null);
+      load();
+    } catch (e: any) { toast(e.message, false); }
+    finally { setSaving(false); }
+  };
+
+  const inputCls = 'w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400';
+
+  return (
+    <div className="max-w-2xl mx-auto space-y-6">
+      {/* Header */}
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight">Team</h2>
+        <p className="text-sm text-slate-500 mt-0.5">
+          Manage the manager accounts for <strong>{boutiqueName}</strong>.
+          Managers can sell, record requests, and propose market items.
+        </p>
+      </div>
+
+      {/* Toast */}
+      {msg && (
+        <div className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium border ${
+          msg.ok ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'
+        }`}>
+          {msg.ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+          {msg.text}
+        </div>
+      )}
+
+      {/* Manager list */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <span className="font-semibold text-slate-800">
+            Managers <span className="text-slate-400 font-normal text-sm">({managers.length})</span>
+          </span>
+        </div>
+
+        {loading ? (
+          <div className="px-5 py-10 text-center text-sm text-slate-400 flex items-center justify-center gap-2">
+            <RefreshCw size={14} className="animate-spin" /> Loading…
+          </div>
+        ) : managers.length === 0 ? (
+          <p className="px-5 py-8 text-sm text-slate-400 text-center">No managers yet. Add one below.</p>
+        ) : (
+          <ul className="divide-y divide-slate-100">
+            {managers.map((m) => (
+              <li key={m.id} className="flex items-center gap-3 px-5 py-3.5">
+                <div className="w-9 h-9 rounded-full bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0">
+                  <UserCircle size={20} className="text-emerald-500" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-semibold text-sm text-slate-800 truncate">{m.username}</p>
+                  <span className={`text-xs font-medium ${m.active ? 'text-emerald-600' : 'text-slate-400'}`}>
+                    {m.active ? 'Active' : 'Inactive'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {/* Edit / reset password */}
+                  <button
+                    onClick={() => { setEditing(m); setEditPw(''); }}
+                    className="p-2 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50"
+                    title="Edit / reset password"
+                  >
+                    <Lock size={15} />
+                  </button>
+                  {/* Enable / disable */}
+                  <button
+                    onClick={() => handleToggle(m)}
+                    disabled={saving}
+                    className={`p-2 rounded-lg transition-colors ${
+                      m.active
+                        ? 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
+                        : 'text-slate-400 hover:text-emerald-600 hover:bg-emerald-50'
+                    }`}
+                    title={m.active ? 'Disable account' : 'Enable account'}
+                  >
+                    {m.active ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                  {/* Delete */}
+                  <button
+                    onClick={() => setConfirmDelete(m)}
+                    className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                    title="Remove manager"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* Add new manager */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6">
+        <div className="flex items-center gap-2 mb-5">
+          <PlusCircle size={16} className="text-indigo-500" />
+          <h3 className="font-bold text-slate-800">Add Manager</h3>
+        </div>
+        <form onSubmit={handleAdd} className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Username</label>
+            <input
+              className={inputCls} required
+              placeholder="e.g. marie"
+              value={form.username}
+              onChange={(e) => setForm({ ...form, username: e.target.value })}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Password</label>
+              <input
+                type="password" className={inputCls} required minLength={8}
+                placeholder="8+ characters"
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Confirm Password</label>
+              <input
+                type="password" className={inputCls} required
+                placeholder="Repeat password"
+                value={form.confirm}
+                onChange={(e) => setForm({ ...form, confirm: e.target.value })}
+              />
+            </div>
+          </div>
+          {form.confirm && form.password !== form.confirm && (
+            <p className="text-xs text-red-500">Passwords do not match.</p>
+          )}
+          <button
+            type="submit"
+            disabled={saving || !form.username || form.password.length < 8 || form.password !== form.confirm}
+            className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-semibold flex items-center justify-center gap-2"
+          >
+            <Plus size={15} /> Add Manager
+          </button>
+        </form>
+      </div>
+
+      {/* Edit modal */}
+      {editing && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setEditing(null)}>
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-slate-800">Edit — {editing.username}</h3>
+              <button onClick={() => setEditing(null)} className="text-slate-400 hover:text-slate-600">
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEdit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Reset Password <span className="text-slate-400 font-normal">(leave blank to keep current)</span></label>
+                <input
+                  type="password" className={inputCls} minLength={8}
+                  placeholder="New password (8+ characters)"
+                  value={editPw}
+                  onChange={(e) => setEditPw(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={saving || (editPw.length > 0 && editPw.length < 8)}
+                  className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-semibold"
+                >
+                  Save
+                </button>
+                <button type="button" onClick={() => setEditing(null)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50">
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete confirmation modal */}
+      {confirmDelete && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setConfirmDelete(null)}>
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center shrink-0">
+                <Trash2 size={18} className="text-red-600" />
+              </div>
+              <div>
+                <h3 className="font-bold text-slate-800">Remove Manager?</h3>
+                <p className="text-sm text-slate-500">This will permanently delete <strong>{confirmDelete.username}</strong>.</p>
+              </div>
+            </div>
+            <div className="flex gap-2 mt-4">
+              <button
+                onClick={() => handleDelete(confirmDelete)}
+                disabled={saving}
+                className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-semibold"
+              >
+                {saving ? 'Removing…' : 'Remove'}
+              </button>
+              <button onClick={() => setConfirmDelete(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50">
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
