@@ -2308,6 +2308,11 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           </div>
         )}
 
+        {/* ==================== 10. MY PROFILE ==================== */}
+        {activeTab === 'profile' && (
+          <ProfileTab user={user} api={api} onLogout={onLogout} boutiqueName={boutiqueName} />
+        )}
+
         {/* Mobile Floating Quick-Jump to Cart Button (POS Only) */}
         {activeTab === 'pos' && cart.length > 0 && (
           <button
@@ -2691,6 +2696,248 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ─── Password strength helper ────────────────────────────────────────────────
+function passwordStrength(pw: string): { score: number; label: string; color: string } {
+  if (!pw) return { score: 0, label: '', color: '' };
+  let score = 0;
+  if (pw.length >= 8)  score++;
+  if (pw.length >= 12) score++;
+  if (/[A-Z]/.test(pw)) score++;
+  if (/[0-9]/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  if (score <= 1) return { score, label: 'Weak',   color: 'bg-red-500' };
+  if (score <= 2) return { score, label: 'Fair',   color: 'bg-amber-400' };
+  if (score <= 3) return { score, label: 'Good',   color: 'bg-yellow-400' };
+  if (score <= 4) return { score, label: 'Strong', color: 'bg-emerald-500' };
+  return { score, label: 'Very Strong', color: 'bg-emerald-600' };
+}
+
+// ─── Profile Tab ─────────────────────────────────────────────────────────────
+function ProfileTab({ user, api, onLogout, boutiqueName }: {
+  user: any;
+  api: (path: string, body?: any, method?: string) => Promise<any>;
+  onLogout: () => void;
+  boutiqueName: string;
+}) {
+  const [currentPw, setCurrentPw]   = useState('');
+  const [newPw,     setNewPw]       = useState('');
+  const [confirmPw, setConfirmPw]   = useState('');
+  const [showCur,   setShowCur]     = useState(false);
+  const [showNew,   setShowNew]     = useState(false);
+  const [showCon,   setShowCon]     = useState(false);
+  const [saving,    setSaving]      = useState(false);
+  const [msg,       setMsg]         = useState<{ text: string; ok: boolean } | null>(null);
+
+  const strength   = passwordStrength(newPw);
+  const mismatch   = confirmPw.length > 0 && newPw !== confirmPw;
+  const sameAsCur  = newPw.length > 0 && newPw === currentPw;
+  const canSubmit  = currentPw && newPw.length >= 8 && newPw === confirmPw && !sameAsCur;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit) return;
+    setSaving(true); setMsg(null);
+    try {
+      const res = await api('/profile/password', { currentPassword: currentPw, newPassword: newPw }, 'PUT');
+      setMsg({ text: res.message || 'Password changed successfully', ok: true });
+      setCurrentPw(''); setNewPw(''); setConfirmPw('');
+    } catch (err: any) {
+      setMsg({ text: err.message || 'Failed to change password', ok: false });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const roleBadge: Record<string, string> = {
+    admin:      'bg-indigo-100 text-indigo-700',
+    manager:    'bg-emerald-100 text-emerald-700',
+    superadmin: 'bg-purple-100 text-purple-700',
+  };
+
+  const inputCls = 'w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 pr-10';
+
+  return (
+    <div className="max-w-lg mx-auto space-y-6">
+      {/* Header */}
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight">My Profile</h2>
+        <p className="text-sm text-slate-500 mt-0.5">View your account details and change your password.</p>
+      </div>
+
+      {/* Account card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6 space-y-4">
+        <div className="flex items-center gap-4">
+          <div className="w-14 h-14 rounded-full bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0">
+            <UserCircle size={32} className="text-indigo-400" />
+          </div>
+          <div>
+            <p className="font-bold text-slate-900 text-lg leading-tight">{user.username}</p>
+            {boutiqueName && (
+              <p className="text-sm text-slate-500">{boutiqueName}</p>
+            )}
+            <span className={`inline-block mt-1 text-xs font-semibold px-2.5 py-0.5 rounded-full ${roleBadge[user.role] || 'bg-slate-100 text-slate-600'}`}>
+              {user.role}
+            </span>
+          </div>
+        </div>
+
+        <hr className="border-slate-100" />
+
+        <div className="grid grid-cols-2 gap-3 text-sm">
+          <div>
+            <p className="text-xs text-slate-400 uppercase font-medium mb-0.5">Username</p>
+            <p className="font-semibold text-slate-800">{user.username}</p>
+          </div>
+          <div>
+            <p className="text-xs text-slate-400 uppercase font-medium mb-0.5">Role</p>
+            <p className="font-semibold text-slate-800 capitalize">{user.role}</p>
+          </div>
+          {boutiqueName && (
+            <div className="col-span-2">
+              <p className="text-xs text-slate-400 uppercase font-medium mb-0.5">Boutique</p>
+              <p className="font-semibold text-slate-800">{boutiqueName}</p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Change password card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6">
+        <div className="flex items-center gap-2 mb-5">
+          <Lock size={16} className="text-indigo-500" />
+          <h3 className="font-bold text-slate-800">Change Password</h3>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Current password */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Current Password</label>
+            <div className="relative">
+              <input
+                type={showCur ? 'text' : 'password'}
+                value={currentPw}
+                onChange={(e) => setCurrentPw(e.target.value)}
+                placeholder="Enter current password"
+                className={inputCls}
+                autoComplete="current-password"
+                required
+              />
+              <button type="button" onClick={() => setShowCur(v => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                {showCur ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+          </div>
+
+          {/* New password */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">New Password</label>
+            <div className="relative">
+              <input
+                type={showNew ? 'text' : 'password'}
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                placeholder="At least 8 characters"
+                className={`${inputCls} ${sameAsCur ? 'border-amber-400 focus:ring-amber-400' : ''}`}
+                autoComplete="new-password"
+                minLength={8}
+                required
+              />
+              <button type="button" onClick={() => setShowNew(v => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                {showNew ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+            {/* Strength meter */}
+            {newPw.length > 0 && (
+              <div className="mt-2 space-y-1">
+                <div className="flex gap-1 h-1.5">
+                  {[1,2,3,4,5].map((n) => (
+                    <div key={n} className={`flex-1 rounded-full transition-colors ${n <= strength.score ? strength.color : 'bg-slate-200'}`} />
+                  ))}
+                </div>
+                <p className={`text-xs font-medium ${strength.score <= 2 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                  {strength.label}
+                </p>
+              </div>
+            )}
+            {sameAsCur && (
+              <p className="mt-1 text-xs text-amber-600">New password must differ from current.</p>
+            )}
+          </div>
+
+          {/* Confirm password */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Confirm New Password</label>
+            <div className="relative">
+              <input
+                type={showCon ? 'text' : 'password'}
+                value={confirmPw}
+                onChange={(e) => setConfirmPw(e.target.value)}
+                placeholder="Repeat new password"
+                className={`${inputCls} ${mismatch ? 'border-red-400 focus:ring-red-400' : ''}`}
+                autoComplete="new-password"
+                required
+              />
+              <button type="button" onClick={() => setShowCon(v => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                {showCon ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+            {mismatch && (
+              <p className="mt-1 text-xs text-red-500">Passwords do not match.</p>
+            )}
+            {!mismatch && confirmPw.length > 0 && newPw === confirmPw && (
+              <p className="mt-1 text-xs text-emerald-600 flex items-center gap-1">
+                <ShieldCheck size={12} /> Passwords match
+              </p>
+            )}
+          </div>
+
+          {/* Feedback */}
+          {msg && (
+            <div className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium ${
+              msg.ok
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                : 'bg-red-50 text-red-700 border border-red-200'
+            }`}>
+              {msg.ok ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+              {msg.text}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={!canSubmit || saving}
+            className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+          >
+            {saving ? (
+              <>
+                <RefreshCw size={14} className="animate-spin" /> Saving…
+              </>
+            ) : (
+              <>
+                <Lock size={14} /> Update Password
+              </>
+            )}
+          </button>
+        </form>
+      </div>
+
+      {/* Danger zone */}
+      <div className="bg-white rounded-2xl border border-red-100 shadow-sm p-5">
+        <p className="text-xs font-semibold text-slate-500 uppercase mb-3">Session</p>
+        <button
+          onClick={onLogout}
+          className="w-full py-2.5 rounded-xl border border-red-200 text-red-600 text-sm font-semibold hover:bg-red-50 transition-colors"
+        >
+          Sign out of this device
+        </button>
+      </div>
     </div>
   );
 }
