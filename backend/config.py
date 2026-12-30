@@ -94,4 +94,3 @@ SUPERADMIN_USERNAME = os.getenv("SUPERADMIN_USERNAME", "superadmin").strip()
 SUPERADMIN_PASSWORD = os.getenv("SUPERADMIN_PASSWORD", "").strip()
 # Hot reload while developing locally. Never set RELOAD on Render.
 RELOAD = _as_bool(os.getenv("RELOAD", ""))
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
