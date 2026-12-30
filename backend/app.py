@@ -208,6 +208,37 @@ def list_roles(s=Depends(db, scope="function"), u=Depends(user)):
     return [{"id": r.id, "name": r.name}
             for r in s.query(Role).filter_by(boutique_id=u.boutique_id).order_by(Role.name)]
 
+# ---------------------------------------------------------------------------
+# Profile — any authenticated user can view & change their own password
+# ---------------------------------------------------------------------------
+@app.get("/api/profile")
+def get_profile(s=Depends(db, scope="function"), u=Depends(user)):
+    """Return the current user's public profile info."""
+    bout = s.get(Boutique, u.boutique_id) if u.boutique_id else None
+    return {
+        "id": u.id,
+        "username": u.username,
+        "role": u.role,
+        "boutiqueName": bout.name if bout else "",
+        "boutiqueSlug": bout.slug if bout else "",
+        "createdAt": u.created_at,
+    }
+
+@app.put("/api/profile/password")
+def change_password(b: dict, s=Depends(db, scope="function"), u=Depends(user)):
+    """Change the signed-in user's password.  Requires the current password."""
+    current = b.get("currentPassword", "")
+    new_pw  = b.get("newPassword", "")
+    if not current: fail("Current password is required")
+    if not new_pw or len(new_pw) < 8: fail("New password must be at least 8 characters")
+    if not hmac.compare_digest(u.password_hash, hash_pw(current, u.password_hash.split("$")[0])):
+        fail("Current password is incorrect", 401)
+    if current == new_pw: fail("New password must differ from the current one")
+    # Reload with FOR UPDATE to prevent concurrent writes
+    locked = s.query(User).filter_by(id=u.id).with_for_update().first()
+    locked.password_hash = hash_pw(new_pw)
+    return {"message": "Password changed successfully"}
+
 @app.get("/api/users")
 def users(s=Depends(db, scope="function"), u=Depends(admin)):
     if not u.boutique_id: fail("Use /api/superadmin/boutiques to manage boutiques", 400)

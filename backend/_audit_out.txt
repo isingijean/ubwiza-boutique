@@ -1,0 +1,88 @@
+﻿
+=======================================================
+  LOCAL MySQL (localhost)
+=======================================================
+  Tables & approx row counts:
+    boutiques                           ~3
+    categories                          ~18
+    customer_requests                   ~2
+    market_list                         ~9
+    processed_sync_keys                 ~1
+    products                            ~11
+    roles                               ~6
+    stock_movements                     ~56
+    superadmins                         ~1
+    transactions                        ~15
+    transaction_items                   ~20
+    users                               ~8
+
+  Boutiques (3):
+    id=11  'Ubwiza Boutique'  slug=ubwiza-boutique
+    id=15  'Kimisagara Style'  slug=kimisagara-style
+    id=16  'Kamanzi Boutique'  slug=kamanzi-boutique
+
+  Users (8):
+    id=3  kevine               role=admin        boutique_id=11
+    id=4  admin                role=admin        boutique_id=11
+    id=6  kimi_admin           role=admin        boutique_id=15
+    id=10  jado                 role=admin        boutique_id=16
+    id=5  manager              role=manager      boutique_id=11
+    id=7  kimi_mgr             role=manager      boutique_id=15
+    id=8  new_cashier          role=manager      boutique_id=11
+    id=9  superadmin           role=superadmin   boutique_id=None
+
+  Products (11):
+    id=8  b=11  sku=KIA                  name=DRE-764                        qty=14
+    id=9  b=11  sku=Imashini             name=DRE-232                        qty=24
+    id=10  b=11  sku=Intebe               name=DRE-518                        qty=12
+    id=11  b=11  sku=Mosquito repill      name=DRE-783                        qty=23
+    id=12  b=11  sku=Charger              name=DRE-402                        qty=14
+    id=13  b=11  sku=Usb type C           name=DRE-422                        qty=16
+    id=14  b=11  sku=Usb type C           name=ACC-60EC5F                     qty=4
+    id=15  b=11  sku=Manager Scarf Edited name=MGR-001                        qty=7
+    id=16  b=11  sku=Beaded Belt          name=ACC-7A13CD                     qty=2
+    id=17  b=11  sku=Usb type C           name=ACC-0ECA1C                     qty=0
+    id=19  b=15  sku=Kimi Exclusive Dress name=DRE-C055BF                     qty=5
+
+  Transactions by boutique: [(15, 11)]
+
+=======================================================
+  AIVEN MySQL (hosted)
+=======================================================
+  Tables & approx row counts:
+    boutiques                           ~0
+    categories                          ~10
+    customer_requests                   ~1
+    market_list                         ~2
+    processed_sync_keys                 ~1
+    products                            ~10
+    roles                               ~2
+    stock_movements                     ~44
+    superadmins                         ~0
+    transaction_items                   ~19
+    transactions                        ~16
+    users                               ~5
+
+  Boutiques (1):
+    id=2  'Ubwiza Boutique'  slug=ubwiza-boutique
+
+  Users (5):
+    id=3  kevine               role=admin        boutique_id=2
+    id=6  admin                role=admin        boutique_id=2
+    id=4  jado                 role=manager      boutique_id=2
+    id=7  manager              role=manager      boutique_id=2
+    id=5  superadmin           role=superadmin   boutique_id=None
+
+  Products (10):
+    id=8  b=None  sku=KIA                  name=DRE-764                        qty=8
+    id=9  b=None  sku=Imashini             name=DRE-232                        qty=12
+    id=10  b=None  sku=Intebe               name=DRE-518                        qty=8
+    id=11  b=None  sku=amazu                name=DRE-334                        qty=11
+    id=12  b=None  sku=Ikibiriti            name=DRE-299                        qty=0
+    id=13  b=None  sku=Magi                 name=DRE-517                        qty=96
+    id=14  b=None  sku=Ingufuri             name=DRE-848                        qty=2
+    id=15  b=None  sku=Ikibiriti            name=DRE-102                        qty=0
+    id=16  b=None  sku=Ubusa                name=DRE-850                        qty=0
+    id=17  b=2  sku=Kupongre             name=DRE-914                        qty=1
+
+  Transactions by boutique: [(16, None)]

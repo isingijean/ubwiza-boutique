@@ -16,6 +16,7 @@ import {
   Minus,
   Trash2,
   Eye,
+  EyeOff,
   RefreshCw,
   CreditCard,
   Smartphone,
@@ -33,7 +34,10 @@ import {
   Send,
   Calendar,
   Tags,
-  Trash
+  Trash,
+  UserCircle,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import InstallAppButton from './components/InstallAppButton';
 import { SyncStatusIndicator, useOfflineSync } from './sync/OfflineSync';
@@ -614,7 +618,8 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
     { id: 'market', label: 'Market List', icon: ClipboardList },
     { id: 'requests', label: 'Requests', icon: MessageSquarePlus },
     { id: 'categories', label: 'Categories', icon: Tags, adminOnly: true },
-    { id: 'history', label: 'Reports', icon: BarChart3, adminOnly: true }
+    { id: 'history', label: 'Reports', icon: BarChart3, adminOnly: true },
+    { id: 'profile', label: 'My Profile', icon: UserCircle },
   ];
   const visibleNavItems = navItems.filter((item) => isAdmin || !item.adminOnly);
 
@@ -679,6 +684,7 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           <div className="font-semibold text-slate-800 mb-0.5 text-sm">{boutiqueName}</div>
           <div className="font-semibold text-slate-700 mb-1">{user.username} ({user.role})</div>
           {user.role === 'admin' && <button onClick={onUsers} className="mr-3 underline">Manage accounts</button>}
+          <button onClick={() => setActiveTab('profile')} className="mr-3 underline">My profile</button>
           <button onClick={onLogout} className="underline">Sign out</button>
         </div>
       </aside>
@@ -692,6 +698,13 @@ export default function Boutique({ user, api, onLogout, onUsers }) {
           <SyncStatusIndicator compact />
           <InstallAppButton compact />
           {user.role === 'admin' && <button onClick={onUsers} className="text-xs underline">Accounts</button>}
+          <button
+            onClick={() => setActiveTab('profile')}
+            className="p-2.5 rounded-xl bg-slate-100 text-slate-700"
+            aria-label="My profile"
+          >
+            <UserCircle size={18} />
+          </button>
           <button onClick={onLogout} className="text-xs underline">Sign out</button>
           <button
             onClick={() => setActiveTab('pos')}
